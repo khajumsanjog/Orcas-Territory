@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers},
+    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers, MouseEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -20,7 +20,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs, Wrap},
     Frame, Terminal,
 };
 use tokio::sync::RwLock;
@@ -78,6 +78,7 @@ struct App {
     scroll_offset: usize,
     should_quit: bool,
     paused: bool,
+    inspecting_packet: Option<usize>,
 }
 
 impl App {
@@ -87,6 +88,7 @@ impl App {
             scroll_offset: 0,
             should_quit: false,
             paused: false,
+            inspecting_packet: None,
         }
     }
 
@@ -94,6 +96,7 @@ impl App {
         let idx = (self.active_tab.index() + 1) % 4;
         self.active_tab = Tab::from_index(idx);
         self.scroll_offset = 0;
+        self.inspecting_packet = None;
     }
 
     fn prev_tab(&mut self) {
@@ -104,6 +107,7 @@ impl App {
         };
         self.active_tab = Tab::from_index(idx);
         self.scroll_offset = 0;
+        self.inspecting_packet = None;
     }
 }
 
@@ -138,26 +142,56 @@ pub async fn run_tui(state: TuiState) -> anyhow::Result<()> {
 
         // Handle input (non-blocking with 100ms timeout)
         if event::poll(Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => {
-                        app.should_quit = true;
+            match event::read()? {
+                Event::Key(key) => {
+                    match key.code {
+                        KeyCode::Char('q') => {
+                            if app.inspecting_packet.is_some() {
+                                app.inspecting_packet = None;
+                            } else {
+                                app.should_quit = true;
+                            }
+                        }
+                        KeyCode::Esc => {
+                            if app.inspecting_packet.is_some() {
+                                app.inspecting_packet = None;
+                            } else {
+                                app.should_quit = true;
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if app.inspecting_packet.is_some() {
+                                app.inspecting_packet = None;
+                            } else if app.active_tab == Tab::Packets {
+                                app.inspecting_packet = Some(app.scroll_offset);
+                            }
+                        }
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            app.should_quit = true;
+                        }
+                        KeyCode::Tab | KeyCode::Right => app.next_tab(),
+                        KeyCode::BackTab | KeyCode::Left => app.prev_tab(),
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            app.scroll_offset = app.scroll_offset.saturating_add(1);
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            app.scroll_offset = app.scroll_offset.saturating_sub(1);
+                        }
+                        KeyCode::Char(' ') => app.paused = !app.paused,
+                        KeyCode::Home => app.scroll_offset = 0,
+                        _ => {}
                     }
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        app.should_quit = true;
-                    }
-                    KeyCode::Tab | KeyCode::Right => app.next_tab(),
-                    KeyCode::BackTab | KeyCode::Left => app.prev_tab(),
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        app.scroll_offset = app.scroll_offset.saturating_add(1);
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        app.scroll_offset = app.scroll_offset.saturating_sub(1);
-                    }
-                    KeyCode::Char(' ') => app.paused = !app.paused,
-                    KeyCode::Home => app.scroll_offset = 0,
-                    _ => {}
                 }
+                Event::Mouse(mouse) => {
+                    if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                        if app.inspecting_packet.is_some() {
+                            app.inspecting_packet = None;
+                        } else if app.active_tab == Tab::Packets {
+                            app.inspecting_packet = Some(app.scroll_offset);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -235,14 +269,22 @@ fn draw_ui(
         Span::raw(": switch  "),
         Span::styled("↑↓", Style::default().fg(Color::Cyan)),
         Span::raw(": scroll  "),
+        Span::styled("Enter", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+        Span::raw(": inspect  "),
         Span::styled("Space", Style::default().fg(Color::Cyan)),
         Span::raw(": pause  "),
         Span::styled("q", Style::default().fg(Color::Red)),
-        Span::raw(": quit"),
+        Span::raw(": quit  |  "),
+        Span::styled("Web GUI: http://localhost:8080 (Mouse Clickable)", Style::default().fg(Color::Yellow)),
         Span::styled(pause_str, Style::default().fg(Color::Yellow)),
     ]))
     .block(Block::default().borders(Borders::ALL));
     f.render_widget(footer, chunks[2]);
+
+    // ── Optional Modal Popup ───────────────────────────────────────────────
+    if let Some(offset) = app.inspecting_packet {
+        draw_packet_modal(f, size, packets, offset);
+    }
 }
 
 fn draw_packets(f: &mut Frame, area: Rect, packets: &[DecodedPacket], offset: usize) {
@@ -502,3 +544,119 @@ fn protocol_color(proto: &str) -> Color {
         _ => Color::White,
     }
 }
+
+fn draw_packet_modal(f: &mut Frame, area: Rect, packets: &[DecodedPacket], offset: usize) {
+    if packets.is_empty() {
+        return;
+    }
+
+    let visible_count = area.height.saturating_sub(4) as usize;
+    let start = if packets.len() > visible_count + offset {
+        packets.len() - visible_count - offset
+    } else {
+        0
+    };
+    let pkt_idx = if start < packets.len() { start } else { packets.len() - 1 };
+    let p = &packets[pkt_idx];
+
+    let popup_area = centered_rect(80, 80, area);
+    f.render_widget(Clear, popup_area);
+
+    let proto = p.layers.last().cloned().unwrap_or_else(|| "Unknown".into());
+    let get = |name: &str| -> String {
+        p.fields
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| f.value.clone())
+            .unwrap_or_else(|| "—".into())
+    };
+
+    let src = get("ip.src");
+    let dst = get("ip.dst");
+    let src_port = get("tcp.src_port");
+    let dst_port = get("tcp.dst_port");
+
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("📦 Packet #", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{} ", pkt_idx + 1), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("({}) ", proto), Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::raw("• Length: "),
+            Span::styled(format!("{} bytes ", p.raw_length), Style::default().fg(Color::White)),
+            Span::raw("• Time: "),
+            Span::styled(format_timestamp(p.timestamp_ns), Style::default().fg(Color::DarkGray)),
+        ]),
+        Line::from(vec![
+            Span::styled("Protocol Stack: ", Style::default().fg(Color::Cyan)),
+            Span::styled(p.layers.join(" ➔ "), Style::default().fg(Color::White)),
+        ]),
+        Line::from(vec![
+            Span::styled("Stream (5-Tuple): ", Style::default().fg(Color::Cyan)),
+            Span::styled(format!("{}:{} ➔ {}:{}", src, src_port, dst, dst_port), Style::default().fg(Color::Green)),
+        ]),
+        Line::from(vec![
+            Span::styled("Summary: ", Style::default().fg(Color::Cyan)),
+            Span::styled(&p.summary, Style::default().fg(Color::White)),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Decoded Protocol Fields:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+        ]),
+    ];
+
+    for field in p.fields.iter().take(12) {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  • {:<24} = ", field.name), Style::default().fg(Color::DarkGray)),
+            Span::styled(&field.value, Style::default().fg(Color::LightCyan)),
+        ]));
+    }
+
+    if let Some(ref text) = p.payload_text {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("Payload Text:", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
+        ]));
+        let clean: String = text.chars().take(120).collect();
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {}", clean), Style::default().fg(Color::White)),
+        ]));
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("🌐 Interactive Mouse GUI & Hex Decoder: ", Style::default().fg(Color::Cyan)),
+        Span::styled("http://localhost:8080", Style::default().fg(Color::Green).add_modifier(Modifier::UNDERLINED)),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("Press [Enter], [Esc], or Click anywhere to close", Style::default().fg(Color::Yellow)),
+    ]));
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(" 🔍 Packet Inspector Modal — What They Are Seeing ");
+
+    let paragraph = Paragraph::new(lines).block(block).wrap(Wrap { trim: false });
+    f.render_widget(paragraph, popup_area);
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}
+

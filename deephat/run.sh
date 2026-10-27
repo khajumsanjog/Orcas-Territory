@@ -59,6 +59,7 @@ print_menu() {
     echo -e "  ${CYAN}[4]${NC} Open Browser Dashboard in Default Browser (http://localhost:8080)"
     echo -e "  ${CYAN}[5]${NC} List Available Network Interfaces"
     echo -e "  ${CYAN}[6]${NC} Run Test Suite"
+    echo -e "  ${YELLOW}[7]${NC} ${BOLD}Clean & Remove Stored Data Volume (.parquet files)${NC}"
     echo -e "  ${RED}[q]${NC} Quit"
     echo ""
     echo -e "${CYAN}💡 Tip:${NC} To capture real hardware wire traffic on macOS, run with: ${BOLD}sudo ./run.sh${NC}"
@@ -72,7 +73,7 @@ CHOICE="$1"
 if [ -z "$CHOICE" ]; then
     print_banner
     print_menu
-    read -rp "Select option [1-3, 4, 5, 6, q]: " CHOICE
+    read -rp "Select option [1-3, 4, 5, 6, 7, q]: " CHOICE
 fi
 
 cd "$DEEPHAT_DIR"
@@ -189,12 +190,33 @@ case "$CHOICE" in
         echo -e "${CYAN}=== Running Orcas-Territory Test Suite ===${NC}"
         cargo test -- --nocapture
         ;;
+    7)
+        echo ""
+        echo -e "${CYAN}=== Stored Data Volume Cleaner ===${NC}"
+        echo -e "Scanning for stored .parquet files in ${BOLD}$SCRIPT_DIR/data${NC} and ${BOLD}$DEEPHAT_DIR/data${NC}..."
+        
+        FOUND_FILES=$(find "$SCRIPT_DIR/data" "$DEEPHAT_DIR/data" -type f -name "*.parquet" 2>/dev/null || true)
+        if [ -z "$FOUND_FILES" ]; then
+            echo -e "${GREEN}No .parquet capture files found. Disk is already clean!${NC}"
+        else
+            echo -e "${YELLOW}Found stored packet capture files:${NC}"
+            ls -lh $FOUND_FILES
+            echo ""
+            read -rp "Are you sure you want to permanently delete these capture files? [y/N]: " CONFIRM
+            if [[ "$CONFIRM" =~ ^[Yy]$ ]]; then
+                rm -f $FOUND_FILES
+                echo -e "${GREEN}✅ Successfully removed stored capture files and freed disk space!${NC}"
+            else
+                echo -e "${CYAN}Cleanup cancelled.${NC}"
+            fi
+        fi
+        ;;
     q|Q)
         echo "Exiting."
         exit 0
         ;;
     *)
-        echo -e "${RED}Invalid option selected: '$CHOICE'. Valid options are 1, 2, 3, 4, 5, 6, q.${NC}"
+        echo -e "${RED}Invalid option selected: '$CHOICE'. Valid options are 1, 2, 3, 4, 5, 6, 7, q.${NC}"
         exit 1
         ;;
 esac

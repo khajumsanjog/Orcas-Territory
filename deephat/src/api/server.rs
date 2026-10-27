@@ -9,7 +9,7 @@ use axum::{
     extract::State,
     http::StatusCode,
     response::{Html, Json},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use serde::Serialize;
@@ -75,6 +75,7 @@ pub async fn start_server(config: &ApiConfig, state: Arc<AppState>) -> anyhow::R
         .route("/api/v1/flows", get(flows_handler))
         .route("/api/v1/anomalies", get(anomalies_handler))
         .route("/api/v1/interfaces", get(interfaces_handler))
+        .route("/api/v1/clean-data", post(clean_data_handler))
         .merge(graphql_routes)
         .layer(cors)
         .with_state(state);
@@ -152,6 +153,43 @@ async fn interfaces_handler() -> Result<Json<InterfacesResponse>, (StatusCode, S
             format!("Failed to list interfaces: {}", e),
         )),
     }
+}
+
+#[derive(Serialize)]
+struct CleanDataResponse {
+    status: String,
+    files_removed: usize,
+    freed_bytes: u64,
+    directory: String,
+}
+
+async fn clean_data_handler() -> Json<CleanDataResponse> {
+    let mut files_removed = 0;
+    let mut freed_bytes = 0;
+    let dirs = vec!["./data", "./deephat/data", "../data"];
+
+    for dir in dirs {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("parquet") {
+                    if let Ok(meta) = entry.metadata() {
+                        freed_bytes += meta.len();
+                    }
+                    if std::fs::remove_file(path).is_ok() {
+                        files_removed += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Json(CleanDataResponse {
+        status: "ok".into(),
+        files_removed,
+        freed_bytes,
+        directory: "./deephat/data".into(),
+    })
 }
 
 // ─── Embedded Modern Web Dashboard ──────────────────────────────────────────
@@ -673,6 +711,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       <button class="btn btn-primary" onclick="openGuideModal()">📖 Beginner Guide</button>
       <a href="/graphql" target="_blank" class="btn">⚡ GraphQL IDE</a>
       <button class="btn" onclick="openJsonModal()">📊 API JSON</button>
+      <button class="btn" onclick="cleanDataVolume()" style="border-color:rgba(244,63,94,0.4); color:#fda4af;" title="Clean .parquet files from disk">🧹 Clean Data</button>
       <a href="/api/v1/stats" target="_blank" class="btn" style="color:var(--text-muted); font-size:0.75rem;" title="Raw API JSON Endpoint">↗ /stats</a>
     </div>
   </header>
@@ -688,7 +727,10 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       <div class="kpi-card">
         <div class="kpi-label">Data Volume <span>💾</span></div>
         <div class="kpi-value" id="kpiBytes">0 B</div>
-        <div class="kpi-sub" id="kpiBps">Throughput: 0 KB/s</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:2px;">
+          <div class="kpi-sub" id="kpiBps">Throughput: 0 KB/s</div>
+          <button onclick="cleanDataVolume()" style="background:none; border:none; color:#f43f5e; font-size:0.72rem; cursor:pointer; text-decoration:underline;" title="Stored in ./deephat/data/*.parquet">[🧹 Clean Disk]</button>
+        </div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Active Flows <span>🔀</span></div>
@@ -720,7 +762,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         <div class="card-header">
           <div class="card-title" style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
             <span>📦 Real-Time Packet Stream</span>
-            <span style="font-size:0.75rem; font-weight:600; color:var(--accent); background:rgba(6,182,212,0.12); padding:0.25rem 0.65rem; border-radius:6px; border:1px solid rgba(6,182,212,0.25); letter-spacing:0.02em;">💡 Click any packet row to inspect full payload &amp; what they are seeing</span>
+            <span style="font-size:0.75rem; font-weight:600; color:var(--accent); background:rgba(6,182,212,0.12); padding:0.25rem 0.65rem; border-radius:6px; border:1px solid rgba(6,182,212,0.25); letter-spacing:0.02em;">💡 Click any row or [🔍 Inspect] to decode payload &amp; see what they are seeing</span>
           </div>
           <input type="text" id="packetFilter" class="search-box" placeholder="Filter by IP, Protocol, Port, URL..." oninput="renderPackets()">
         </div>
@@ -728,7 +770,8 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
           <table>
             <thead>
               <tr>
-                <th>#</th>
+                <th style="width: 48px;">#</th>
+                <th style="width: 100px; text-align: center;">Action</th>
                 <th>Time</th>
                 <th>Source</th>
                 <th>Destination</th>
@@ -738,7 +781,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
               </tr>
             </thead>
             <tbody id="packetsTableBody">
-              <tr><td colspan="7" style="text-align:center; padding: 2rem; color: var(--text-muted);">Waiting for packet stream...</td></tr>
+              <tr><td colspan="8" style="text-align:center; padding: 2rem; color: var(--text-muted);">Waiting for packet stream...</td></tr>
             </tbody>
           </table>
         </div>
@@ -1031,15 +1074,28 @@ curl -s -X POST http://localhost:8080/graphql \
           </div>
 
           <div class="guide-section">
-            <h3 style="color:#fbbf24; margin-bottom:0.5rem;">💾 3. Parquet Data Lake (DuckDB / Pandas)</h3>
-            <p>Orcas-Territory streams all packets to an Apache Parquet columnar file at <code>/tmp/orcas_capture.parquet</code>. You can query millions of packets with SQL using DuckDB:</p>
-            <div style="position:relative;">
-              <button class="copy-btn-float" onclick="copySnippet('codeDuck')">Copy SQL</button>
-              <pre class="guide-code-box" id="codeDuck"># Run in terminal using duckdb CLI or python:
-duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts 
-           FROM '/tmp/orcas_capture.parquet' 
-           GROUP BY 1, 2 ORDER BY total_pkts DESC LIMIT 10;"
-</pre>
+            <h3 style="color:#fbbf24; margin-bottom:0.5rem;">💾 3. Data Volume Storage &amp; How to Remove It</h3>
+            <p>Orcas-Territory streams captured packets to high-speed Apache Parquet columnar files stored on your local disk at:</p>
+            <div style="background:#070a13; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:0.85rem 1rem; font-family:var(--mono); color:#38bdf8; font-size:0.85rem; margin:0.6rem 0;">
+              📁 ./deephat/data/*.parquet (or ./data/*.parquet)
+            </div>
+            <div style="background:rgba(244,63,94,0.08); border:1px solid rgba(244,63,94,0.25); border-radius:8px; padding:0.85rem 1rem; margin-top:0.75rem;">
+              <strong style="color:#fda4af; display:block; margin-bottom:0.4rem;">🧹 How to Remove &amp; Free Disk Space When Finished:</strong>
+              <ul style="padding-left:1.25rem; font-size:0.85rem; line-height:1.6; color:#f1f5f9;">
+                <li><strong>Option A (1-Click Web):</strong> Click the <code style="color:#fda4af; font-weight:700;">[🧹 Clean Data]</code> button in the top navigation bar or the <code style="color:#fda4af;">[🧹 Clean Disk]</code> link on the Data Volume card.</li>
+                <li><strong>Option B (Launcher Script):</strong> Run <code style="color:#38bdf8;">./run.sh</code> and select option <code style="color:#34d399; font-weight:700;">[7] Clean &amp; Remove Stored Data</code>.</li>
+                <li><strong>Option C (Direct Command):</strong> Run <code style="color:#f59e0b;">rm -f deephat/data/*.parquet data/*.parquet</code> in your terminal.</li>
+              </ul>
+            </div>
+            <div style="margin-top:1rem;">
+              <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.3rem;"><strong>Query Data with DuckDB / Python:</strong></p>
+              <div style="position:relative;">
+                <button class="copy-btn-float" onclick="copySnippet('codeDuck')">Copy SQL</button>
+                <pre class="guide-code-box" id="codeDuck"># Query captured parquet directly with DuckDB:
+duckdb -c "SELECT src_ip, dst_ip, count(*) AS pkts 
+           FROM 'deephat/data/*.parquet' 
+           GROUP BY 1, 2 ORDER BY pkts DESC LIMIT 10;"</pre>
+              </div>
             </div>
           </div>
         </div>
@@ -1138,7 +1194,7 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
       const filter = document.getElementById('packetFilter').value.toLowerCase();
       const tbody = document.getElementById('packetsTableBody');
       if (!packetsData || packetsData.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 2rem; color: var(--text-muted);">No packets captured yet.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding: 2rem; color: var(--text-muted);">No packets captured yet.</td></tr>';
         displayedPackets = [];
         return;
       }
@@ -1165,8 +1221,9 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
         const proto = p.layers[p.layers.length - 1] || 'Unknown';
         const isSelected = selectedPacketIndex === idx ? ' selected' : '';
 
-        return `<tr class="clickable-row${isSelected}" onclick="inspectPacket(${idx})" title="Click to inspect packet details & what they are seeing">
+        return `<tr class="clickable-row${isSelected}" data-idx="${idx}" onclick="inspectPacket(${idx})" title="Click row or [🔍 Inspect] to view decoded payload & what they are seeing">
           <td style="color: var(--text-muted); font-weight:700;">${idx + 1}</td>
+          <td style="text-align: center;"><button class="btn btn-primary" style="padding:0.25rem 0.55rem; font-size:0.75rem; white-space:nowrap; border-radius:6px;" onclick="event.stopPropagation(); inspectPacket(${idx});">🔍 Inspect</button></td>
           <td>${formatTime(p.timestamp_ns)}</td>
           <td>${srcFormatted}</td>
           <td>${dstFormatted}</td>
@@ -1626,7 +1683,10 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
 
         if (pktsRes) {
           packetsData = pktsRes;
-          renderPackets();
+          const modal = document.getElementById('packetModal');
+          if (!modal || modal.style.display !== 'flex') {
+            renderPackets();
+          }
         }
 
         if (flowsRes) {
@@ -1640,6 +1700,20 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
         }
       } catch (err) {
         console.error('Fetch error:', err);
+      }
+    }
+
+    async function cleanDataVolume() {
+      if (!confirm('⚠️ Are you sure you want to clean and remove all stored packet capture files (.parquet) from disk?\n\nThis will permanently delete saved packet capture volume from ./deephat/data/ to free up disk space.')) {
+        return;
+      }
+      try {
+        const res = await fetch('/api/v1/clean-data', { method: 'POST' });
+        const data = await res.json();
+        alert(`✅ Stored Data Volume Cleaned!\n\nRemoved: ${data.files_removed} .parquet capture file(s)\nFreed Disk Space: ${formatBytes(data.freed_bytes)}\nLocation: ${data.directory}`);
+        fetchData();
+      } catch (err) {
+        alert('Failed to clean data: ' + err);
       }
     }
 

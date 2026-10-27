@@ -144,7 +144,7 @@ impl ParquetStorage {
         let batch = RecordBatch::try_new(schema.clone(), columns)?;
 
         let filename = format!(
-            "deephat_capture_{:06}.parquet",
+            "orcas_capture_{:06}.parquet",
             self.file_counter
         );
         let path: PathBuf = self.config.data_dir.join(filename);
