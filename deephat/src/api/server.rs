@@ -1054,8 +1054,9 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
           </div>
 
           <!-- Decoder View Selector Tabs -->
-          <div style="display:flex; gap:0.4rem; background:rgba(255,255,255,0.03); padding:0.35rem; border-radius:8px; border:1px solid var(--card-border); flex-wrap:wrap;">
+          <div style="display:flex; gap:0.4rem; background:rgba(255,255,255,0.03); padding:0.35rem; border-radius:8px; border:1px solid var(--card-border); flex-wrap:wrap; align-items:center;">
             <button class="btn btn-primary" id="btnModeText" onclick="setDecoderMode('text')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">✨ Decoded Plain Text</button>
+            <button class="btn" id="btnModeEdit" onclick="setDecoderMode('edit')" style="font-size:0.75rem; padding:0.3rem 0.75rem; border-color:var(--accent); color:#38bdf8; font-weight:700;">✏️ Live Edit &amp; Rewrite</button>
             <button class="btn" id="btnModeBase64" onclick="setDecoderMode('base64')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">🔓 Base64 &amp; URL Decode</button>
             <button class="btn" id="btnModeJson" onclick="setDecoderMode('json')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">📦 Formatted JSON</button>
             <button class="btn" id="btnModeHex" onclick="setDecoderMode('hex')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">💻 Wireshark Hex Dump</button>
@@ -1675,6 +1676,8 @@ Accept: */*</textarea>
         tipText.innerText = "📦 Formatted JSON: Automatically extracts, formats, and indents JSON objects found in application payloads.";
       } else if (mode === 'hex') {
         tipText.innerText = "💻 Wireshark Hex Dump: Standard 3-column raw binary offset, hex bytes, and ASCII side-by-side view.";
+      } else if (mode === 'edit') {
+        tipText.innerHTML = "<strong>✏️ Live In-Place Editor:</strong> Edit payload text directly in the box below, then click <strong style='color:#34d399;'>[🚀 Send / Inject Edited Packet]</strong> to transmit it into the live stream.";
       }
 
       if (selectedPacketIndex >= 0 && displayedPackets[selectedPacketIndex]) {
@@ -1696,6 +1699,34 @@ Accept: */*</textarea>
 
       currentPacketHex = hexString;
       currentPacketText = textString;
+
+      if (currentDecoderMode === 'edit') {
+        // Mode 0: Live Interactive In-Place Editor
+        container.style.padding = '0.5rem';
+        container.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:0.5rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; background:rgba(255,255,255,0.03); padding:0.5rem 0.75rem; border-radius:6px;">
+              <div style="font-size:0.8rem; color:#f1f5f9; font-weight:600;">
+                ✏️ Editable Application Payload (${p.layers.join(' ▶ ')})
+              </div>
+              <div style="display:flex; gap:0.4rem;">
+                <button class="btn" style="font-size:0.75rem; padding:0.2rem 0.55rem;" onclick="resetEditPayload()">↺ Revert</button>
+                <button class="btn btn-primary" style="font-size:0.75rem; padding:0.25rem 0.75rem; background:linear-gradient(135deg, #10b981 0%, #06b6d4 100%); font-weight:700;" onclick="submitInPlaceEdit()">🚀 Send / Inject Edited Packet</button>
+              </div>
+            </div>
+            <textarea id="inPlacePayloadInput" rows="7" style="width:100%; box-sizing:border-box; background:#000; border:1px solid var(--accent); border-radius:6px; padding:0.75rem; font-family:var(--mono); font-size:0.85rem; color:#38bdf8; outline:none; resize:vertical; min-height:140px;">${escapeHtml(textString || p.summary)}</textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; color:var(--text-muted);">
+              <span>Directly edit any HTTP header, path, query, or text above.</span>
+              <button class="btn" style="font-size:0.72rem; padding:0.15rem 0.5rem;" onclick="openCraftModal()">Advanced Crafter (Change IP/Port) ↗</button>
+            </div>
+          </div>
+        `;
+        setTimeout(() => {
+          const ta = document.getElementById('inPlacePayloadInput');
+          if (ta) ta.focus();
+        }, 50);
+        return;
+      }
 
       if (currentDecoderMode === 'text') {
         // Mode 1: Clean Readable Plain Text (Default)
@@ -2118,38 +2149,67 @@ Accept: */*</textarea>
       document.getElementById('craftPayload').value = p.payload;
     }
 
-    function editPacketByIndex(idx) {
-      if (!displayedPackets || idx < 0 || idx >= displayedPackets.length) return;
-      const p = displayedPackets[idx];
+    function escapeHtml(str) {
+      return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function resetEditPayload() {
+      if (selectedPacketIndex >= 0 && displayedPackets[selectedPacketIndex]) {
+        const p = displayedPackets[selectedPacketIndex];
+        const ta = document.getElementById('inPlacePayloadInput');
+        if (ta) ta.value = p.payload_text || p.summary;
+      }
+    }
+
+    async function submitInPlaceEdit() {
+      if (selectedPacketIndex < 0 || !displayedPackets[selectedPacketIndex]) return;
+      const p = displayedPackets[selectedPacketIndex];
+      const ta = document.getElementById('inPlacePayloadInput');
+      if (!ta) return;
+      const editedPayload = ta.value;
+
       const getField = (name) => {
         const f = (p.fields || []).find(f => f.name === name);
         return f ? f.value : '';
       };
-
-      const src = getField('ip.src') || getField('ipv6.src') || '192.168.1.105';
-      const dst = getField('ip.dst') || getField('ipv6.dst') || '93.184.216.34';
-      const srcPort = parseInt(getField('tcp.src_port') || getField('udp.src_port') || '54321', 10);
-      const dstPort = parseInt(getField('tcp.dst_port') || getField('udp.dst_port') || '80', 10);
-      const proto = p.layers[p.layers.length - 1] || 'TCP';
+      const src_ip = getField('ip.src') || getField('ipv6.src') || '192.168.1.105';
+      const dst_ip = getField('ip.dst') || getField('ipv6.dst') || '93.184.216.34';
+      const src_port = parseInt(getField('tcp.src_port') || getField('udp.src_port') || '54321', 10);
+      const dst_port = parseInt(getField('tcp.dst_port') || getField('udp.dst_port') || '80', 10);
+      const protocol = p.layers[p.layers.length - 1] || 'TCP';
       const ttl = parseInt(getField('ip.ttl') || '64', 10);
 
-      document.getElementById('craftSrcIp').value = src;
-      document.getElementById('craftSrcPort').value = isNaN(srcPort) ? 0 : srcPort;
-      document.getElementById('craftDstIp').value = dst;
-      document.getElementById('craftDstPort').value = isNaN(dstPort) ? 0 : dstPort;
-      document.getElementById('craftProto').value = ['HTTP','DNS','TLS','TCP','UDP','ICMP'].includes(proto.toUpperCase()) ? proto.toUpperCase() : 'TCP';
-      document.getElementById('craftTtl').value = isNaN(ttl) ? 64 : ttl;
-      document.getElementById('craftSummary').value = `[EDITED] ${p.summary}`;
-      document.getElementById('craftPayload').value = p.payload_text || p.summary;
+      try {
+        const res = await fetch('/api/v1/inject-packet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            src_ip,
+            dst_ip,
+            src_port: isNaN(src_port) ? null : src_port,
+            dst_port: isNaN(dst_port) ? null : dst_port,
+            protocol,
+            ttl: isNaN(ttl) ? 64 : ttl,
+            summary: `[EDITED] ${p.summary}`,
+            payload: editedPayload
+          })
+        });
+        const data = await res.json();
+        alert(`🚀 Edited Packet Transmitted & Injected Successfully!\n\nPacket ID: #${data.packet_id}\nProtocol: ${protocol}\nBytes: ${data.injected_bytes}\nStream: ${src_ip}:${src_port || 0} ➔ ${dst_ip}:${dst_port || 0}`);
+        closePacketModal();
+        fetchData();
+      } catch (err) {
+        alert('Failed to transmit edited packet: ' + err);
+      }
+    }
 
-      openCraftModal();
+    function editPacketByIndex(idx) {
+      inspectPacket(idx);
+      setDecoderMode('edit');
     }
 
     function editCurrentPacket() {
-      if (selectedPacketIndex >= 0) {
-        closePacketModal();
-        editPacketByIndex(selectedPacketIndex);
-      }
+      setDecoderMode('edit');
     }
 
     async function submitInjectedPacket() {
