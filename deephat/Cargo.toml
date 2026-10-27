@@ -1,0 +1,90 @@
+[package]
+name = "deephat"
+version = "0.1.0"
+edition = "2021"
+description = "Orcas-Territory by Khajumsanjog — A next-generation network analyzer surpassing Wireshark in visibility, performance, and intelligence"
+authors = ["Khajumsanjog"]
+license = "MIT"
+
+[[bin]]
+name = "deephat"
+path = "src/main.rs"
+
+[[bin]]
+name = "deephat-tui"
+path = "src/bin/tui.rs"
+
+[[bin]]
+name = "deephat-api"
+path = "src/bin/api.rs"
+
+[dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Packet capture
+pcap = "2"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Error handling
+anyhow = "1"
+thiserror = "1"
+
+# TUI
+ratatui = "0.28"
+crossterm = "0.28"
+
+# Web API
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+async-graphql = "7"
+async-graphql-axum = "7"
+
+# Storage
+parquet = { version = "53", features = ["async"] }
+arrow = { version = "53", features = ["json"] }
+
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+
+# Hashing & fingerprinting
+sha2 = "0.10"
+md-5 = "0.10"
+
+# UUID
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Byte utilities
+byteorder = "1"
+bytes = "1"
+
+# DNS parsing
+trust-dns-proto = "0.23"
+
+# Lock-free data structures
+crossbeam = "0.8"
+dashmap = "6"
+
+# Statistics / anomaly detection
+statrs = "0.17"
+
+# Configuration
+toml = "0.8"
+dirs = "5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

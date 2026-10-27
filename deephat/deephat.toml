@@ -1,0 +1,29 @@
+# DeepHat Configuration
+# Copy this file to ~/.config/deephat/config.toml or ./deephat.toml
+
+[capture]
+interface = "en0"
+# bpf_filter = "tcp port 80 or tcp port 443"
+ring_buffer_mb = 256
+snaplen = 65535
+promiscuous = true
+read_timeout_ms = 100
+channel_buffer = 50000
+
+[storage]
+data_dir = "./data"
+max_file_size_mb = 256
+compress = true
+
+[api]
+host = "0.0.0.0"
+port = 8080
+cors_enabled = true
+
+[analysis]
+flow_timeout_secs = 300
+max_flows = 100000
+anomaly_sensitivity = 0.7
+detect_dns_tunneling = true
+detect_exfiltration = true
+detect_port_scan = true

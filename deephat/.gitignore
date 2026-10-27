@@ -1,0 +1,6 @@
+/target
+/data
+*.parquet
+*.pcap
+*.pcapng
+Cargo.lock

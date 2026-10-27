@@ -1,0 +1,34 @@
+Act as a Principal Systems Engineer specializing in high-performance network analysis. Design and implement the core architecture for "DeepHat," a next-generation network analyzer that surpasses Wireshark in visibility, performance, and intelligence.
+
+**Core Requirements:**
+1.  **Language:** Rust (for memory safety and zero-cost abstractions).
+2.  **Capture Layer:** Must support eBPF/AF_XDP for kernel-bypass capture on high-throughput interfaces, with a fallback to libpcap for compatibility.
+3.  **Processing Pipeline:** Implement a lock-free, multi-threaded pipeline using a Ring Buffer to prevent backpressure from slowing down packet capture.
+4.  **Protocol Decoding:** Create a modular Dissector Engine capable of handling 200+ protocols. It must support:
+    -   Layer 2-4 (Ethernet, IPv4/6, TCP/UDP).
+    -   Application Layer (HTTP/2, TLS 1.3, DNS, MQTT, QUIC).
+    -   Custom Dissector Plugin API (dynamic loading of .so files).
+5.  **Intelligence Layer:**
+    -   **Flow Correlation:** Track 5-tuple flows in real-time.
+    -   **Behavioral Profiling:** Identify user sessions by correlating IP, MAC, and TLS Client Hello fingerprints.
+    -   **Anomaly Detection:** Flag unusual traffic patterns (e.g., DNS tunneling, data exfiltration spikes) using statistical baselines.
+6.  **Storage & Export:**
+    -   Write raw packets to disk in a compressed, columnar format (e.g., Parquet) for fast querying.
+    -   Support real-time export via OpenTelemetry and Webhooks.
+7.  **Visualization:**
+    -   Provide a TUI (Terminal User Interface) using `ratatui` for low-latency monitoring.
+    -   Provide a REST/GraphQL API for a Web-based dashboard.
+
+**Output Structure:**
+1.  **Architecture Diagram:** ASCII art showing data flow from NIC to UI.
+2.  **Core Modules (Rust Code):**
+    -   `capture/engine.rs`: Implementation of the AF_XDP/libpcap hybrid capture engine with BPF filter support.
+    -   `protocol/decoder.rs`: The modular Dissector Engine with a trait-based design for protocol plugins.
+    -   `analysis/intelligence.rs`: Logic for flow tracking and anomaly detection.
+3.  **Key Algorithms:** Explain the logic for TLS fingerprinting and session correlation.
+4.  **Performance Considerations:** How to handle 10 Gbps+ line rates without packet loss.
+
+**Constraints:**
+-   Code must be idiomatic Rust.
+-   Avoid global locks; use `Arc` and `RwLock` or lock-free structures where appropriate.
+-   Focus on "seeing what users do": Ensure the code explicitly extracts and logs user-readable metadata (URLs, queried domains, file types, user agents) from the raw bytes.
