@@ -823,17 +823,36 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
           <div id="modalLayerStack" style="display:flex; flex-direction:column; gap:0.75rem;"></div>
         </div>
 
-        <!-- Raw Wire Inspection (Hex Dump & ASCII) -->
-        <div style="display:flex; flex-direction:column; gap:0.5rem;">
+        <!-- In-Place Live Decoder & Payload Inspection -->
+        <div style="display:flex; flex-direction:column; gap:0.6rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-            <div style="font-weight:700; font-size:0.85rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Raw Wire Payload (Hex Dump &amp; ASCII Stream)</div>
-            <div style="display:flex; gap:0.4rem;">
+            <div>
+              <div style="font-weight:700; font-size:0.85rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">⚡ In-Place Live Decoder (Decode Right Here)</div>
+              <div style="font-size:0.75rem; color:var(--text-muted);">Switch views to instantly decode readable text, Base64, URLs, or JSON without copying</div>
+            </div>
+            <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
               <button class="btn" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketHex()">📋 Copy Hex</button>
               <button class="btn" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketText()">📋 Copy Text</button>
               <button class="btn btn-primary" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketJson()">📋 Copy JSON</button>
             </div>
           </div>
-          <div id="modalHexDump" style="background:#070a13; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:0.85rem; font-family:var(--mono); font-size:0.78rem; overflow-x:auto; white-space:pre; color:#38bdf8; line-height:1.45; max-height:220px;"></div>
+
+          <!-- Decoder View Selector Tabs -->
+          <div style="display:flex; gap:0.4rem; background:rgba(255,255,255,0.03); padding:0.35rem; border-radius:8px; border:1px solid var(--card-border); flex-wrap:wrap;">
+            <button class="btn btn-primary" id="btnModeText" onclick="setDecoderMode('text')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">✨ Decoded Plain Text</button>
+            <button class="btn" id="btnModeBase64" onclick="setDecoderMode('base64')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">🔓 Base64 &amp; URL Decode</button>
+            <button class="btn" id="btnModeJson" onclick="setDecoderMode('json')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">📦 Formatted JSON</button>
+            <button class="btn" id="btnModeHex" onclick="setDecoderMode('hex')" style="font-size:0.75rem; padding:0.3rem 0.75rem;">💻 Wireshark Hex Dump</button>
+          </div>
+
+          <!-- Live Decoded Output Container -->
+          <div id="modalHexDump" style="background:#070a13; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:0.85rem; font-family:var(--mono); font-size:0.8rem; overflow-x:auto; white-space:pre-wrap; word-break:break-all; color:#38bdf8; line-height:1.5; min-height:160px; max-height:260px;"></div>
+
+          <!-- Beginner Decoder Tip Box -->
+          <div id="decoderTipBox" style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:8px; padding:0.6rem 0.85rem; font-size:0.78rem; color:#6ee7b7; display:flex; align-items:center; gap:0.5rem;">
+            <span>💡</span>
+            <span id="decoderTipText">✨ Decoded Plain Text: Strips non-printable bytes and presents readable HTTP requests, URLs, queries, and headers right on screen.</span>
+          </div>
         </div>
       </div>
     </div>
@@ -1184,8 +1203,8 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
       // Decoded Protocol Layers Tree
       renderProtocolLayers(p);
 
-      // Wireshark-style Hex Dump & ASCII
-      renderHexDump(p);
+      // In-Place Decoder & Payload Inspection
+      setDecoderMode(currentDecoderMode || 'text');
 
       // Open Modal
       document.getElementById('packetModal').style.display = 'flex';
@@ -1314,9 +1333,32 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
 
     let currentPacketHex = '';
     let currentPacketText = '';
+    let currentDecoderMode = 'text';
+
+    function setDecoderMode(mode) {
+      currentDecoderMode = mode;
+      document.querySelectorAll('#packetModal [id^="btnMode"]').forEach(b => b.classList.remove('btn-primary'));
+      const activeBtn = document.getElementById('btnMode' + mode.charAt(0).toUpperCase() + mode.slice(1));
+      if (activeBtn) activeBtn.classList.add('btn-primary');
+
+      const tipText = document.getElementById('decoderTipText');
+      if (mode === 'text') {
+        tipText.innerText = "✨ Decoded Plain Text: Strips non-printable control bytes and presents readable HTTP requests, URLs, queries, and headers right on screen.";
+      } else if (mode === 'base64') {
+        tipText.innerText = "🔓 Base64 & URL Decoder: Automatically detects Base64 tokens and converts %20, %2F, %3D percent-encoded strings into plain text.";
+      } else if (mode === 'json') {
+        tipText.innerText = "📦 Formatted JSON: Automatically extracts, formats, and indents JSON objects found in application payloads.";
+      } else if (mode === 'hex') {
+        tipText.innerText = "💻 Wireshark Hex Dump: Standard 3-column raw binary offset, hex bytes, and ASCII side-by-side view.";
+      }
+
+      if (selectedPacketIndex >= 0 && displayedPackets[selectedPacketIndex]) {
+        renderHexDump(displayedPackets[selectedPacketIndex]);
+      }
+    }
 
     function renderHexDump(p) {
-      const hexContainer = document.getElementById('modalHexDump');
+      const container = document.getElementById('modalHexDump');
       let hexString = p.raw_hex || '';
       let textString = p.payload_text || '';
 
@@ -1330,30 +1372,150 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
       currentPacketHex = hexString;
       currentPacketText = textString;
 
-      const bytes = hexString.split(/\s+/).filter(Boolean);
-      let output = '';
+      if (currentDecoderMode === 'text') {
+        // Mode 1: Clean Readable Plain Text (Default)
+        let output = `=== 📄 DECODED READABLE APPLICATION STREAM ===\n`;
+        output += `Protocol Stack : ${p.layers.join(' ▶ ')}\n`;
+        output += `Frame Summary  : ${p.summary}\n`;
+        output += `Payload Length : ${p.raw_length} bytes\n\n`;
 
-      for (let i = 0; i < bytes.length; i += 16) {
-        const offset = i.toString(16).padStart(4, '0').toUpperCase();
-        const chunk = bytes.slice(i, i + 16);
-        const hexPart1 = chunk.slice(0, 8).join(' ');
-        const hexPart2 = chunk.slice(8, 16).join(' ');
-        const hexFormatted = (hexPart1 + '  ' + hexPart2).padEnd(49, ' ');
+        const getField = (name) => {
+          const f = (p.fields || []).find(f => f.name === name);
+          return f ? f.value : '';
+        };
 
-        let asciiPart = '';
-        for (let j = 0; j < chunk.length; j++) {
-          const charCode = parseInt(chunk[j], 16);
-          if (charCode >= 32 && charCode <= 126) {
-            asciiPart += String.fromCharCode(charCode);
-          } else {
-            asciiPart += '.';
+        const method = getField('http.method');
+        const uri = getField('http.uri') || getField('http.path');
+        const host = getField('http.host');
+        const ua = getField('http.user_agent');
+        const dnsQuery = getField('dns.query_name') || getField('dns.query');
+        const tlsSni = getField('tls.sni');
+
+        if (method || uri || host) {
+          output += `--- 🌐 Extracted Web Request ---\n`;
+          if (method) output += `Method     : ${method}\n`;
+          if (uri)    output += `Target URL : ${uri}\n`;
+          if (host)   output += `Host       : ${host}\n`;
+          if (ua)     output += `User-Agent : ${ua}\n\n`;
+        }
+
+        if (dnsQuery) {
+          output += `--- 🔎 Extracted DNS Query ---\n`;
+          output += `Domain Name : ${dnsQuery}\n\n`;
+        }
+
+        if (tlsSni) {
+          output += `--- 🔒 Extracted TLS Session ---\n`;
+          output += `Server Name (SNI) : ${tlsSni}\n`;
+          output += `Security Notice   : Encrypted TLS cryptographic session\n\n`;
+        }
+
+        output += `--- 📝 Clean Printable ASCII Stream ---\n`;
+        const cleanedText = textString.replace(/\.{3,}/g, ' [..] ').trim();
+        output += cleanedText || '(No printable ASCII string found in this binary segment)';
+        container.innerText = output;
+
+      } else if (currentDecoderMode === 'base64') {
+        // Mode 2: Base64 & URL Auto-Decoder
+        let output = `=== 🔓 AUTOMATIC BASE64 & URL DECODER ===\n\n`;
+        let foundAny = false;
+
+        const fullContent = textString + ' ' + (p.fields || []).map(f => f.value).join(' ');
+        if (fullContent.includes('%')) {
+          const urlMatches = fullContent.match(/(https?:\/\/[^\s]+|(?:\/[a-zA-Z0-9_\-\.\?&=%+]+))/g);
+          if (urlMatches) {
+            urlMatches.slice(0, 5).forEach((u, i) => {
+              try {
+                const dec = decodeURIComponent(u.replace(/\+/g, ' '));
+                if (dec !== u) {
+                  foundAny = true;
+                  output += `[URL Percent-Decode #${i + 1}]\n  Raw    : ${u}\n  Decoded: ${dec}\n\n`;
+                }
+              } catch (_) {}
+            });
           }
         }
 
-        output += `${offset}   ${hexFormatted}   |${asciiPart}|\n`;
-      }
+        const b64Regex = /(?:[A-Za-z0-9+/]{4}){2,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?/g;
+        const b64Candidates = fullContent.match(b64Regex);
+        if (b64Candidates) {
+          b64Candidates.slice(0, 5).forEach((b, i) => {
+            try {
+              const decoded = atob(b);
+              if (/^[\x20-\x7E\r\n\t]+$/.test(decoded)) {
+                foundAny = true;
+                output += `[Base64 Decode #${i + 1}]\n  Encoded: ${b}\n  Decoded: ${decoded}\n\n`;
+              }
+            } catch (_) {}
+          });
+        }
 
-      hexContainer.innerText = output;
+        if (!foundAny) {
+          output += `No Base64 authorization tokens or URL-encoded (%20) sequences found in this packet.\n\n`;
+          output += `Raw Text Preview:\n${textString.replace(/\.{3,}/g, ' ')}\n`;
+        }
+        container.innerText = output;
+
+      } else if (currentDecoderMode === 'json') {
+        // Mode 3: Formatted JSON
+        let output = `=== 📦 JSON / API PAYLOAD DECODER ===\n\n`;
+        let jsonFound = false;
+
+        const candidates = [textString];
+        (p.fields || []).forEach(f => candidates.push(f.value));
+
+        for (const c of candidates) {
+          const start = c.indexOf('{');
+          const end = c.lastIndexOf('}');
+          if (start >= 0 && end > start) {
+            const sub = c.slice(start, end + 1);
+            try {
+              const obj = JSON.parse(sub);
+              output += `✅ Found & Formatted JSON Object:\n`;
+              output += JSON.stringify(obj, null, 2);
+              jsonFound = true;
+              break;
+            } catch (_) {}
+          }
+        }
+
+        if (!jsonFound) {
+          output += `No JSON structure found in this packet payload.\n`;
+          output += `Protocol: ${p.layers.join(' ▶ ')}\n`;
+          output += `Summary : ${p.summary}\n\n`;
+          output += `Decoded Packet Fields:\n`;
+          (p.fields || []).forEach(f => {
+            output += `  ${f.name.padEnd(20)} = ${f.value}\n`;
+          });
+        }
+        container.innerText = output;
+
+      } else {
+        // Mode 4: Classic Wireshark Hex Dump
+        const bytes = hexString.split(/\s+/).filter(Boolean);
+        let output = '';
+
+        for (let i = 0; i < bytes.length; i += 16) {
+          const offset = i.toString(16).padStart(4, '0').toUpperCase();
+          const chunk = bytes.slice(i, i + 16);
+          const hexPart1 = chunk.slice(0, 8).join(' ');
+          const hexPart2 = chunk.slice(8, 16).join(' ');
+          const hexFormatted = (hexPart1 + '  ' + hexPart2).padEnd(49, ' ');
+
+          let asciiPart = '';
+          for (let j = 0; j < chunk.length; j++) {
+            const charCode = parseInt(chunk[j], 16);
+            if (charCode >= 32 && charCode <= 126) {
+              asciiPart += String.fromCharCode(charCode);
+            } else {
+              asciiPart += '.';
+            }
+          }
+
+          output += `${offset}   ${hexFormatted}   |${asciiPart}|\n`;
+        }
+        container.innerText = output;
+      }
     }
 
     function copyPacketHex() {
