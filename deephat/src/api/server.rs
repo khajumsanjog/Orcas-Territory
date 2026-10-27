@@ -931,9 +931,9 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
 
     <!-- Navigation Tabs -->
     <div class="tabs-nav">
-      <button class="tab-btn active" onclick="switchTab('packetsTab')">📦 Live Packets</button>
-      <button class="tab-btn" onclick="switchTab('flowsTab')">🔀 Active Flows</button>
-      <button class="tab-btn" onclick="switchTab('anomaliesTab')">🚨 Threat Anomalies (<span id="tabAnomalyCount">0</span>)</button>
+      <button class="tab-btn active" onclick="switchTab('packetsTab', this)">📦 Live Packets</button>
+      <button class="tab-btn" onclick="switchTab('flowsTab', this)">🔀 Active Flows</button>
+      <button class="tab-btn" onclick="switchTab('anomaliesTab', this)">🚨 Threat Anomalies (<span id="tabAnomalyCount">0</span>)</button>
     </div>
 
     <!-- Tab 1: Live Packets -->
@@ -1431,11 +1431,16 @@ Accept: */*</textarea>
       }
     }
 
-    function switchTab(tabId) {
+    function switchTab(tabId, btn) {
       document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
       document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
-      document.getElementById(tabId).classList.add('active');
-      event.target.classList.add('active');
+      const targetPane = document.getElementById(tabId);
+      if (targetPane) targetPane.classList.add('active');
+      if (btn) {
+        btn.classList.add('active');
+      } else if (window.event && window.event.currentTarget) {
+        window.event.currentTarget.classList.add('active');
+      }
     }
 
     function formatBytes(bytes) {
@@ -1943,7 +1948,9 @@ Accept: */*</textarea>
 
     function renderAnomalies() {
       const container = document.getElementById('anomaliesContainer');
-      document.getElementById('tabAnomalyCount').innerText = anomaliesData.length;
+      if (anomaliesData && anomaliesData.length > 0) {
+        document.getElementById('tabAnomalyCount').innerText = anomaliesData.length;
+      }
       if (!anomaliesData || anomaliesData.length === 0) {
         container.innerHTML = '<p style="text-align:center; padding: 2rem; color: var(--text-muted);">No security anomalies detected. System running normally.</p>';
         return;
@@ -1953,14 +1960,14 @@ Accept: */*</textarea>
         const sevClass = a.severity === 'Critical' ? 'badge-critical' : a.severity === 'Warning' ? 'badge-warning' : 'badge-info';
         const remediation = (a.evidence || []).find(e => e.startsWith('Remediation: '));
         const otherEvidence = (a.evidence || []).filter(e => !e.startsWith('Remediation: '));
-        const evidenceTags = otherEvidence.map(e => `<span class="evidence-tag">${e}</span>`).join('');
-        const remediationHtml = remediation ? `<div class="remediation-tag">🛡️ <strong>Security Remediation:</strong> ${remediation.replace('Remediation: ', '')}</div>` : '';
+        const evidenceTags = otherEvidence.map(e => `<span class="evidence-tag">${escapeHtml(e)}</span>`).join('');
+        const remediationHtml = remediation ? `<div class="remediation-tag">🛡️ <strong>Security Remediation:</strong> ${escapeHtml(remediation.replace('Remediation: ', ''))}</div>` : '';
         return `<div class="anomaly-card">
           <div class="anomaly-header">
-            <span class="anomaly-title">${a.category}: ${a.description}</span>
-            <span class="badge ${sevClass}">${a.severity}</span>
+            <span class="anomaly-title">${escapeHtml(a.category)}: ${escapeHtml(a.description)}</span>
+            <span class="badge ${sevClass}">${escapeHtml(a.severity)}</span>
           </div>
-          <div>${evidenceTags}</div>
+          <div style="margin-top:0.4rem;">${evidenceTags}</div>
           ${remediationHtml}
         </div>`;
       }).join('');
@@ -1984,6 +1991,7 @@ Accept: */*</textarea>
           document.getElementById('kpiBytes').innerText = formatBytes(statsRes.bytes_captured);
           document.getElementById('kpiFlows').innerText = statsRes.active_flows;
           document.getElementById('kpiAnomalies').innerText = statsRes.anomalies_detected;
+          document.getElementById('tabAnomalyCount').innerText = statsRes.anomalies_detected;
           document.getElementById('kpiUptime').innerText = Math.round(statsRes.uptime_secs) + 's';
 
           if (deltaSec > 0 && lastPackets > 0) {
