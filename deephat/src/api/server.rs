@@ -533,6 +533,69 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       align-items: center;
       background: rgba(255, 255, 255, 0.02);
     }
+    .guide-modal-content {
+      max-width: 960px;
+      max-height: 88vh;
+    }
+    .guide-body {
+      padding: 1.5rem;
+      overflow-y: auto;
+      max-height: 70vh;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+      font-size: 0.9rem;
+      line-height: 1.6;
+    }
+    .guide-section {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 1.25rem;
+    }
+    .guide-code-box {
+      background: #070a13;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 1rem;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: #38bdf8;
+      position: relative;
+      overflow-x: auto;
+      margin: 0.75rem 0;
+      white-space: pre;
+    }
+    .copy-btn-float {
+      position: absolute;
+      top: 0.5rem;
+      right: 0.5rem;
+      padding: 0.25rem 0.6rem;
+      font-size: 0.75rem;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid var(--card-border);
+      color: #fff;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .copy-btn-float:hover {
+      background: var(--accent);
+      color: #07090e;
+      font-weight: 700;
+    }
+    .guide-card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+      margin-top: 0.75rem;
+    }
+    .guide-mini-card {
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+    }
     footer {
       border-top: 1px solid var(--card-border);
       padding: 1.25rem 2rem;
@@ -558,6 +621,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         <span id="liveStatus">Engine Active</span>
       </div>
       <button class="btn" id="pauseBtn" onclick="togglePause()">⏸️ Pause</button>
+      <button class="btn btn-primary" onclick="openGuideModal()">📖 Beginner Guide</button>
       <a href="/graphql" target="_blank" class="btn">⚡ GraphQL IDE</a>
       <button class="btn" onclick="openJsonModal()">📊 API JSON</button>
       <a href="/api/v1/stats" target="_blank" class="btn" style="color:var(--text-muted); font-size:0.75rem;" title="Raw API JSON Endpoint">↗ /stats</a>
@@ -669,6 +733,195 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       </div>
     </div>
   </main>
+
+  <!-- Beginner's Guide & Packet 101 Modal -->
+  <div id="guideModal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeGuideModal()">
+    <div class="modal-content guide-modal-content">
+      <div class="modal-header">
+        <div style="display:flex; align-items:center; gap:0.6rem;">
+          <span style="font-size:1.4rem;">📖</span>
+          <div>
+            <div style="font-weight:700; font-size:1.05rem;">Beginner's Handbook: Packets, GraphQL &amp; Custom Tools</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">Master network traffic, write GraphQL queries, and build your own tools</div>
+          </div>
+        </div>
+        <button class="btn" onclick="closeGuideModal()">✕ Close</button>
+      </div>
+
+      <!-- Guide Sub-tabs -->
+      <div style="display:flex; gap:0.5rem; padding:0.6rem 1.25rem; border-bottom:1px solid var(--card-border); background:rgba(255,255,255,0.02); flex-wrap:wrap;">
+        <button class="btn btn-primary" id="btnGuideTab1" onclick="switchGuideTab('guideTab1', 'btnGuideTab1')">📦 1. Packet 101 (What is a Packet?)</button>
+        <button class="btn" id="btnGuideTab2" onclick="switchGuideTab('guideTab2', 'btnGuideTab2')">⚡ 2. GraphQL IDE &amp; Ready Queries</button>
+        <button class="btn" id="btnGuideTab3" onclick="switchGuideTab('guideTab3', 'btnGuideTab3')">🛠️ 3. Build Your Own Tools (Python/cURL)</button>
+      </div>
+
+      <div class="guide-body">
+        <!-- Sub-tab 1: Packet 101 -->
+        <div id="guideTab1" class="guide-tab-pane">
+          <div class="guide-section">
+            <h3 style="color:var(--accent); margin-bottom:0.5rem;">💌 The Postal Letter Analogy: What is a Packet?</h3>
+            <p>Whenever you load a website, send a message, or stream a video, your operating system slices the data into small chunks called <strong>Packets</strong> (usually 64 to 1500 bytes each).</p>
+            <div class="guide-card-grid">
+              <div class="guide-mini-card">
+                <div style="font-weight:700; color:#38bdf8; margin-bottom:0.25rem;">🏠 Source IP &amp; Port</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);"><strong>Sender's Address &amp; Apartment:</strong> e.g., <code>192.168.1.42:54210</code>. The IP is your device; the port is your specific browser tab.</div>
+              </div>
+              <div class="guide-mini-card">
+                <div style="font-weight:700; color:#818cf8; margin-bottom:0.25rem;">🏢 Destination IP &amp; Port</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);"><strong>Recipient's Server &amp; Service:</strong> e.g., <code>142.250.190.46:443</code>. Google's web server listening on Port 443 (HTTPS).</div>
+              </div>
+              <div class="guide-mini-card">
+                <div style="font-weight:700; color:#34d399; margin-bottom:0.25rem;">📜 Protocol (Rules)</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);"><strong>Delivery Method:</strong> <strong>TCP</strong> = Certified Mail (guaranteed delivery); <strong>UDP</strong> = Postcard (ultra fast, live video/DNS).</div>
+              </div>
+              <div class="guide-mini-card">
+                <div style="font-weight:700; color:#fbbf24; margin-bottom:0.25rem;">📝 Payload (Letter Body)</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);"><strong>The actual content:</strong> A web request (HTTP GET), a DNS query asking "What is google.com?", or encrypted TLS crypto data.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-section">
+            <h3 style="color:#a78bfa; margin-bottom:0.5rem;">🔀 What is a Network Flow?</h3>
+            <p>A single packet is just one letter. A <strong>Flow</strong> is the entire back-and-forth phone call or conversation between two computers, identified by the <strong>5-Tuple</strong>: <code>(Source IP, Destination IP, Source Port, Destination Port, Protocol)</code>.</p>
+          </div>
+
+          <div class="guide-section">
+            <h3 style="color:#f43f5e; margin-bottom:0.5rem;">🚨 What is an Anomaly / Threat?</h3>
+            <p>Orcas-Territory monitors traffic in real-time. If an attacker performs a <strong>Port Scan</strong> (testing thousands of closed doors) or attempts <strong>DNS Tunneling</strong> (smuggling encrypted data inside domain lookups), an anomaly is instantly flagged!</p>
+          </div>
+        </div>
+
+        <!-- Sub-tab 2: GraphQL Guide -->
+        <div id="guideTab2" class="guide-tab-pane" style="display:none;">
+          <div class="guide-section">
+            <h3 style="color:var(--accent); margin-bottom:0.5rem;">⚡ What is http://localhost:8080/graphql?</h3>
+            <p>GraphQL is an interactive query language. Unlike standard APIs where you get massive dumped files, GraphQL lets you <strong>ask for only the exact fields you want</strong>. The screen you opened is <strong>GraphiQL</strong>, an in-browser sandbox!</p>
+            <div style="margin-top:0.75rem; display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap;">
+              <a href="/graphql" target="_blank" class="btn btn-primary">🚀 Launch GraphiQL in New Tab</a>
+              <span style="font-size:0.8rem; color:var(--text-muted);">Copy any query below, paste it on the left editor, and click the <strong>Play (▶)</strong> button!</span>
+            </div>
+          </div>
+
+          <div class="guide-section">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="color:#38bdf8;">Query 1: Overall Capture Engine Statistics</strong>
+              <button class="btn" onclick="copySnippet('qStats')">📋 Copy Query</button>
+            </div>
+            <pre class="guide-code-box" id="qStats">query {
+  stats {
+    packetsCaptured
+    bytesCaptured
+    activeFlows
+    anomaliesDetected
+    uptimeSecs
+  }
+}</pre>
+          </div>
+
+          <div class="guide-section">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="color:#34d399;">Query 2: Active Network Conversations (Flows)</strong>
+              <button class="btn" onclick="copySnippet('qFlows')">📋 Copy Query</button>
+            </div>
+            <pre class="guide-code-box" id="qFlows">query {
+  flows {
+    srcIp
+    dstIp
+    srcPort
+    dstPort
+    protocol
+    packetCount
+    byteCount
+    applicationProtocol
+    dnsQueries
+    httpHosts
+    tlsSni
+  }
+}</pre>
+          </div>
+
+          <div class="guide-section">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="color:#f43f5e;">Query 3: Security Threats &amp; Detected Anomalies</strong>
+              <button class="btn" onclick="copySnippet('qAnomalies')">📋 Copy Query</button>
+            </div>
+            <pre class="guide-code-box" id="qAnomalies">query {
+  anomalies {
+    id
+    severity
+    category
+    description
+    evidence
+    timestamp
+  }
+}</pre>
+          </div>
+        </div>
+
+        <!-- Sub-tab 3: Build Your Own Tools -->
+        <div id="guideTab3" class="guide-tab-pane" style="display:none;">
+          <div class="guide-section">
+            <h3 style="color:var(--accent); margin-bottom:0.5rem;">🐍 1. Python Script (Read Stats &amp; Flows)</h3>
+            <p>Save this as <code>my_sniffer.py</code> and run with <code>python3 my_sniffer.py</code>:</p>
+            <div style="position:relative;">
+              <button class="copy-btn-float" onclick="copySnippet('codePy')">Copy Python</button>
+              <pre class="guide-code-box" id="codePy">import requests
+
+BASE_URL = "http://localhost:8080"
+
+# 1. Fetch High-Level Stats
+stats = requests.get(f"{BASE_URL}/api/v1/stats").json()
+print(f"📦 Total Packets: {stats['packets_captured']}")
+print(f"🔀 Active Flows:   {stats['active_flows']}")
+print(f"🚨 Threats:        {stats['anomalies_detected']}")
+
+# 2. Query specific data using GraphQL
+query = """
+query {
+  flows {
+    srcIp
+    dstIp
+    protocol
+    packetCount
+  }
+}
+"""
+res = requests.post(f"{BASE_URL}/graphql", json={"query": query}).json()
+for flow in res.get("data", {}).get("flows", [])[:5]:
+    print(f"Flow: {flow['srcIp']} -> {flow['dstIp']} ({flow['protocol']}) | Pkts: {flow['packetCount']}")
+</pre>
+            </div>
+          </div>
+
+          <div class="guide-section">
+            <h3 style="color:#34d399; margin-bottom:0.5rem;">⚡ 2. Terminal / cURL One-Liner</h3>
+            <div style="position:relative;">
+              <button class="copy-btn-float" onclick="copySnippet('codeCurl')">Copy cURL</button>
+              <pre class="guide-code-box" id="codeCurl"># Query GraphQL directly from your terminal:
+curl -s -X POST http://localhost:8080/graphql \
+  -H "Content-Type: application/json" \
+  -d '{"query": "{ stats { packetsCaptured activeFlows anomaliesDetected } }"}' | jq .
+</pre>
+            </div>
+          </div>
+
+          <div class="guide-section">
+            <h3 style="color:#fbbf24; margin-bottom:0.5rem;">💾 3. Parquet Data Lake (DuckDB / Pandas)</h3>
+            <p>Orcas-Territory streams all packets to an Apache Parquet columnar file at <code>/tmp/orcas_capture.parquet</code>. You can query millions of packets with SQL using DuckDB:</p>
+            <div style="position:relative;">
+              <button class="copy-btn-float" onclick="copySnippet('codeDuck')">Copy SQL</button>
+              <pre class="guide-code-box" id="codeDuck"># Run in terminal using duckdb CLI or python:
+duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts 
+           FROM '/tmp/orcas_capture.parquet' 
+           GROUP BY 1, 2 ORDER BY total_pkts DESC LIMIT 10;"
+</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Live API JSON Inspector Modal -->
   <div id="jsonModal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeJsonModal()">
@@ -894,6 +1147,30 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     }
 
     let currentJsonData = '';
+    function openGuideModal() {
+      document.getElementById('guideModal').style.display = 'flex';
+    }
+    function closeGuideModal() {
+      document.getElementById('guideModal').style.display = 'none';
+    }
+    function switchGuideTab(tabId, btnId) {
+      document.querySelectorAll('.guide-tab-pane').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('#guideModal .btn').forEach(b => {
+        if (b.id && b.id.startsWith('btnGuideTab')) b.classList.remove('btn-primary');
+      });
+      document.getElementById(tabId).style.display = 'block';
+      if (document.getElementById(btnId)) {
+        document.getElementById(btnId).classList.add('btn-primary');
+      }
+    }
+    function copySnippet(elementId) {
+      const el = document.getElementById(elementId);
+      if (el && navigator.clipboard) {
+        navigator.clipboard.writeText(el.innerText);
+        alert('Copied to clipboard! Ready to paste into GraphiQL or your tool.');
+      }
+    }
+
     function openJsonModal() {
       document.getElementById('jsonModal').style.display = 'flex';
       loadJsonEndpoint('/api/v1/stats', 'btnJsonStats');
