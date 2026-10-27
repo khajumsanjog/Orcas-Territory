@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tracing::info;
@@ -76,6 +76,7 @@ pub async fn start_server(config: &ApiConfig, state: Arc<AppState>) -> anyhow::R
         .route("/api/v1/anomalies", get(anomalies_handler))
         .route("/api/v1/interfaces", get(interfaces_handler))
         .route("/api/v1/clean-data", post(clean_data_handler))
+        .route("/api/v1/inject-packet", post(inject_packet_handler))
         .merge(graphql_routes)
         .layer(cors)
         .with_state(state);
@@ -189,6 +190,173 @@ async fn clean_data_handler() -> Json<CleanDataResponse> {
         files_removed,
         freed_bytes,
         directory: "./deephat/data".into(),
+    })
+}
+
+#[derive(Deserialize)]
+struct InjectPacketRequest {
+    src_ip: String,
+    dst_ip: String,
+    src_port: Option<u16>,
+    dst_port: Option<u16>,
+    protocol: String,
+    summary: Option<String>,
+    payload: String,
+    ttl: Option<u8>,
+}
+
+#[derive(Serialize)]
+struct InjectPacketResponse {
+    status: String,
+    message: String,
+    packet_id: usize,
+    injected_bytes: usize,
+}
+
+async fn inject_packet_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InjectPacketRequest>,
+) -> Json<InjectPacketResponse> {
+    use std::time::SystemTime;
+    let now_ns = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+
+    let payload_bytes = req.payload.as_bytes();
+    let raw_len = 54 + payload_bytes.len();
+    let proto_upper = req.protocol.to_uppercase();
+
+    let mut fields = Vec::new();
+    fields.push(crate::types::ParsedField {
+        name: "ip.src".into(),
+        value: req.src_ip.clone(),
+        offset: 12,
+        length: 4,
+        layer: crate::types::ProtocolLayer::Network,
+    });
+    fields.push(crate::types::ParsedField {
+        name: "ip.dst".into(),
+        value: req.dst_ip.clone(),
+        offset: 16,
+        length: 4,
+        layer: crate::types::ProtocolLayer::Network,
+    });
+    if let Some(ttl) = req.ttl {
+        fields.push(crate::types::ParsedField {
+            name: "ip.ttl".into(),
+            value: format!("{}", ttl),
+            offset: 8,
+            length: 1,
+            layer: crate::types::ProtocolLayer::Network,
+        });
+    }
+    if let Some(sp) = req.src_port {
+        let name = if proto_upper == "UDP" || proto_upper == "DNS" { "udp.src_port" } else { "tcp.src_port" };
+        fields.push(crate::types::ParsedField {
+            name: name.into(),
+            value: format!("{}", sp),
+            offset: 20,
+            length: 2,
+            layer: crate::types::ProtocolLayer::Transport,
+        });
+    }
+    if let Some(dp) = req.dst_port {
+        let name = if proto_upper == "UDP" || proto_upper == "DNS" { "udp.dst_port" } else { "tcp.dst_port" };
+        fields.push(crate::types::ParsedField {
+            name: name.into(),
+            value: format!("{}", dp),
+            offset: 22,
+            length: 2,
+            layer: crate::types::ProtocolLayer::Transport,
+        });
+    }
+
+    if proto_upper.contains("HTTP") {
+        if req.payload.starts_with("GET") || req.payload.starts_with("POST") || req.payload.starts_with("PUT") {
+            let mut parts = req.payload.split_whitespace();
+            if let Some(method) = parts.next() {
+                fields.push(crate::types::ParsedField {
+                    name: "http.method".into(),
+                    value: method.into(),
+                    offset: 0,
+                    length: method.len(),
+                    layer: crate::types::ProtocolLayer::Application,
+                });
+            }
+            if let Some(uri) = parts.next() {
+                fields.push(crate::types::ParsedField {
+                    name: "http.uri".into(),
+                    value: uri.into(),
+                    offset: 0,
+                    length: uri.len(),
+                    layer: crate::types::ProtocolLayer::Application,
+                });
+            }
+        }
+        fields.push(crate::types::ParsedField {
+            name: "http.host".into(),
+            value: req.dst_ip.clone(),
+            offset: 0,
+            length: req.dst_ip.len(),
+            layer: crate::types::ProtocolLayer::Application,
+        });
+    } else if proto_upper.contains("DNS") {
+        fields.push(crate::types::ParsedField {
+            name: "dns.query_name".into(),
+            value: if req.payload.trim().is_empty() { "injected.target.local".into() } else { req.payload.trim().into() },
+            offset: 0,
+            length: 0,
+            layer: crate::types::ProtocolLayer::Application,
+        });
+    }
+
+    let summary = req.summary.unwrap_or_else(|| {
+        format!(
+            "Injected {} from {}:{} to {}:{}",
+            proto_upper,
+            req.src_ip,
+            req.src_port.unwrap_or(0),
+            req.dst_ip,
+            req.dst_port.unwrap_or(0)
+        )
+    });
+
+    let hex_bytes = payload_bytes.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
+
+    let layers = match proto_upper.as_str() {
+        "HTTP" => vec!["Ethernet".into(), "IPv4".into(), "TCP".into(), "HTTP".into()],
+        "DNS" => vec!["Ethernet".into(), "IPv4".into(), "UDP".into(), "DNS".into()],
+        "TLS" => vec!["Ethernet".into(), "IPv4".into(), "TCP".into(), "TLS".into()],
+        "UDP" => vec!["Ethernet".into(), "IPv4".into(), "UDP".into()],
+        "ICMP" => vec!["Ethernet".into(), "IPv4".into(), "ICMP".into()],
+        _ => vec!["Ethernet".into(), "IPv4".into(), "TCP".into()],
+    };
+
+    let decoded = DecodedPacket {
+        timestamp_ns: now_ns,
+        fields,
+        flow_key: None,
+        summary,
+        layers,
+        raw_length: raw_len,
+        raw_hex: Some(hex_bytes),
+        payload_text: Some(req.payload.clone()),
+    };
+
+    let mut pkts = state.packets.write().await;
+    pkts.push(decoded);
+    let packet_id = pkts.len();
+
+    let mut stats = state.stats.write().await;
+    stats.packets_captured += 1;
+    stats.bytes_captured += raw_len as u64;
+
+    Json(InjectPacketResponse {
+        status: "ok".into(),
+        message: "Packet crafted and injected into live stream successfully!".into(),
+        packet_id,
+        injected_bytes: raw_len,
     })
 }
 
@@ -708,7 +876,8 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         <span id="liveStatus">Engine Active</span>
       </div>
       <button class="btn" id="pauseBtn" onclick="togglePause()">⏸️ Pause</button>
-      <button class="btn btn-primary" onclick="openGuideModal()">📖 Beginner Guide</button>
+      <button class="btn btn-primary" onclick="openCraftModal()" style="background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); font-weight:700;" title="Craft, edit, and inject custom packets into live stream">✏️ Craft / Edit Packet</button>
+      <button class="btn" onclick="openGuideModal()">📖 Beginner Guide</button>
       <a href="/graphql" target="_blank" class="btn">⚡ GraphQL IDE</a>
       <button class="btn" onclick="openJsonModal()">📊 API JSON</button>
       <button class="btn" onclick="cleanDataVolume()" style="border-color:rgba(244,63,94,0.4); color:#fda4af;" title="Clean .parquet files from disk">🧹 Clean Data</button>
@@ -764,14 +933,17 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
             <span>📦 Real-Time Packet Stream</span>
             <span style="font-size:0.75rem; font-weight:600; color:var(--accent); background:rgba(6,182,212,0.12); padding:0.25rem 0.65rem; border-radius:6px; border:1px solid rgba(6,182,212,0.25); letter-spacing:0.02em;">💡 Click any row or [🔍 Inspect] to decode payload &amp; see what they are seeing</span>
           </div>
-          <input type="text" id="packetFilter" class="search-box" placeholder="Filter by IP, Protocol, Port, URL..." oninput="renderPackets()">
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <input type="text" id="packetFilter" class="search-box" placeholder="Filter by IP, Protocol, Port, URL..." oninput="renderPackets()">
+            <button class="btn btn-primary" onclick="openCraftModal()" style="font-size:0.8rem; padding:0.4rem 0.8rem; white-space:nowrap; background:linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);">✏️ Craft Packet</button>
+          </div>
         </div>
         <div class="table-container">
           <table>
             <thead>
               <tr>
                 <th style="width: 48px;">#</th>
-                <th style="width: 100px; text-align: center;">Action</th>
+                <th style="width: 145px; text-align: center;">Action</th>
                 <th>Time</th>
                 <th>Source</th>
                 <th>Destination</th>
@@ -874,6 +1046,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
               <div style="font-size:0.75rem; color:var(--text-muted);">Switch views to instantly decode readable text, Base64, URLs, or JSON without copying</div>
             </div>
             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+              <button class="btn btn-primary" style="font-size:0.75rem; padding:0.25rem 0.6rem; background:linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);" onclick="editCurrentPacket()">✏️ Edit &amp; Resend</button>
               <button class="btn" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketHex()">📋 Copy Hex</button>
               <button class="btn" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketText()">📋 Copy Text</button>
               <button class="btn btn-primary" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketJson()">📋 Copy JSON</button>
@@ -1101,6 +1274,98 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS pkts
         </div>
       </div>
     </div>
+  <!-- Interactive Packet Crafter & In-Flight Editor Modal -->
+  <div id="craftModal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeCraftModal()">
+    <div class="modal-content" style="max-width:920px; max-height:90vh; border-color: rgba(6,182,212,0.4); box-shadow: 0 25px 60px rgba(0,0,0,0.85);">
+      <div class="modal-header">
+        <div style="display:flex; align-items:center; gap:0.6rem;">
+          <span style="font-size:1.4rem;">✏️</span>
+          <div>
+            <div style="font-weight:700; font-size:1.1rem; color:var(--accent);">Interactive Packet Crafter &amp; In-Flight Editor</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">Construct, rewrite, or replay network frames and inject them directly into the live stream</div>
+          </div>
+        </div>
+        <button class="btn" onclick="closeCraftModal()">✕ Close</button>
+      </div>
+
+      <!-- Presets Toolbar -->
+      <div style="display:flex; gap:0.5rem; padding:0.6rem 1.25rem; border-bottom:1px solid var(--card-border); background:rgba(255,255,255,0.02); align-items:center; flex-wrap:wrap;">
+        <span style="font-size:0.75rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Quick Templates:</span>
+        <button class="btn" style="font-size:0.75rem; padding:0.2rem 0.6rem;" onclick="applyCraftPreset('http_get')">🌐 HTTP GET</button>
+        <button class="btn" style="font-size:0.75rem; padding:0.2rem 0.6rem;" onclick="applyCraftPreset('http_post')">📦 HTTP POST (JSON)</button>
+        <button class="btn" style="font-size:0.75rem; padding:0.2rem 0.6rem;" onclick="applyCraftPreset('dns_query')">🔎 DNS Lookup</button>
+        <button class="btn" style="font-size:0.75rem; padding:0.2rem 0.6rem;" onclick="applyCraftPreset('tls_client_hello')">🔒 TLS Handshake</button>
+        <button class="btn" style="font-size:0.75rem; padding:0.2rem 0.6rem;" onclick="applyCraftPreset('icmp_ping')">📡 ICMP Ping</button>
+      </div>
+
+      <div class="guide-body" style="padding:1.25rem; max-height:72vh; overflow-y:auto; gap:1rem;">
+        <!-- 5-Tuple & Protocol Specification Grid -->
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:0.75rem;">
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">SOURCE IP</label>
+            <input type="text" id="craftSrcIp" class="search-box" value="192.168.1.105" style="width:100%; font-family:var(--mono);">
+          </div>
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">SOURCE PORT</label>
+            <input type="number" id="craftSrcPort" class="search-box" value="54321" style="width:100%; font-family:var(--mono);">
+          </div>
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">DESTINATION IP</label>
+            <input type="text" id="craftDstIp" class="search-box" value="93.184.216.34" style="width:100%; font-family:var(--mono);">
+          </div>
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">DESTINATION PORT</label>
+            <input type="number" id="craftDstPort" class="search-box" value="80" style="width:100%; font-family:var(--mono);">
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 2fr 1fr 3fr; gap:0.75rem;">
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">PROTOCOL</label>
+            <select id="craftProto" class="search-box" style="width:100%; background:#0f172a; color:#fff;">
+              <option value="HTTP">HTTP (Application)</option>
+              <option value="DNS">DNS (Domain)</option>
+              <option value="TLS">TLS (Encrypted)</option>
+              <option value="TCP">TCP (Stream)</option>
+              <option value="UDP">UDP (Datagram)</option>
+              <option value="ICMP">ICMP (Ping)</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">TTL (HOPS)</label>
+            <input type="number" id="craftTtl" class="search-box" value="64" style="width:100%; font-family:var(--mono);">
+          </div>
+          <div>
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">PACKET SUMMARY / LABEL</label>
+            <input type="text" id="craftSummary" class="search-box" value="Custom Injected Packet" style="width:100%;">
+          </div>
+        </div>
+
+        <!-- Editable Payload Area -->
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <label style="font-size:0.75rem; color:var(--text-muted); font-weight:600;">APPLICATION PAYLOAD / DATA (EDITABLE)</label>
+            <span style="font-size:0.72rem; color:var(--text-muted);">Plain text, HTTP headers, JSON, or parameters</span>
+          </div>
+          <textarea id="craftPayload" rows="7" style="width:100%; background:#070a13; border:1px solid rgba(255,255,255,0.1); border-radius:8px; padding:0.85rem; font-family:var(--mono); font-size:0.82rem; color:#38bdf8; outline:none; resize:vertical;">GET /index.html HTTP/1.1
+Host: example.com
+User-Agent: Orcas-Territory-Injector/1.0
+Accept: */*</textarea>
+        </div>
+
+        <!-- Action / Inject Bar -->
+        <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(6,182,212,0.06); border:1px solid rgba(6,182,212,0.25); border-radius:10px; padding:0.85rem 1.25rem; flex-wrap:wrap; gap:0.75rem;">
+          <div>
+            <div style="font-weight:700; color:#38bdf8; font-size:0.85rem;">⚡ In-Flight Stream Injection</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">Transmits edited packet into the live decode pipeline and updates flows &amp; storage</div>
+          </div>
+          <div style="display:flex; gap:0.5rem;">
+            <button class="btn" onclick="applyCraftPreset('http_get')">↺ Reset</button>
+            <button class="btn btn-primary" onclick="submitInjectedPacket()" style="background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%); font-weight:700;">🚀 Transmit &amp; Inject Packet</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Live API JSON Inspector Modal -->
@@ -1223,7 +1488,10 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS pkts
 
         return `<tr class="clickable-row${isSelected}" data-idx="${idx}" onclick="inspectPacket(${idx})" title="Click row or [🔍 Inspect] to view decoded payload & what they are seeing">
           <td style="color: var(--text-muted); font-weight:700;">${idx + 1}</td>
-          <td style="text-align: center;"><button class="btn btn-primary" style="padding:0.25rem 0.55rem; font-size:0.75rem; white-space:nowrap; border-radius:6px;" onclick="event.stopPropagation(); inspectPacket(${idx});">🔍 Inspect</button></td>
+          <td style="text-align: center; white-space: nowrap;">
+            <button class="btn btn-primary" style="padding:0.2rem 0.45rem; font-size:0.75rem; border-radius:6px;" onclick="event.stopPropagation(); inspectPacket(${idx});" title="Inspect & Decode">🔍 Inspect</button>
+            <button class="btn" style="padding:0.2rem 0.45rem; font-size:0.75rem; border-radius:6px; border-color:rgba(6,182,212,0.4); color:var(--accent);" onclick="event.stopPropagation(); editPacketByIndex(${idx});" title="Edit & Replay this packet">✏️ Edit</button>
+          </td>
           <td>${formatTime(p.timestamp_ns)}</td>
           <td>${srcFormatted}</td>
           <td>${dstFormatted}</td>
@@ -1598,6 +1866,9 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS pkts
         if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') navigatePacket(-1);
         if (e.key === 'ArrowDown' || e.key === 'ArrowRight') navigatePacket(1);
       }
+      if (document.getElementById('craftModal') && document.getElementById('craftModal').style.display === 'flex') {
+        if (e.key === 'Escape') closeCraftModal();
+      }
     });
 
     function renderFlows() {
@@ -1772,6 +2043,143 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS pkts
         navigator.clipboard.writeText(currentJsonData);
       }
       alert('API JSON copied to clipboard!');
+    }
+
+    function openCraftModal() {
+      document.getElementById('craftModal').style.display = 'flex';
+    }
+    function closeCraftModal() {
+      document.getElementById('craftModal').style.display = 'none';
+    }
+
+    const craftPresets = {
+      'http_get': {
+        proto: 'HTTP',
+        srcIp: '192.168.1.105',
+        srcPort: 54321,
+        dstIp: '93.184.216.34',
+        dstPort: 80,
+        ttl: 64,
+        summary: 'HTTP GET /index.html',
+        payload: 'GET /index.html HTTP/1.1\nHost: example.com\nUser-Agent: Orcas-Territory-Injector/1.0\nAccept: text/html,application/json\nConnection: keep-alive'
+      },
+      'http_post': {
+        proto: 'HTTP',
+        srcIp: '192.168.1.105',
+        srcPort: 54322,
+        dstIp: '104.21.45.12',
+        dstPort: 443,
+        ttl: 64,
+        summary: 'HTTP POST /api/v1/auth - Injected Credentials',
+        payload: 'POST /api/v1/auth HTTP/1.1\nHost: target-api.com\nContent-Type: application/json\nAuthorization: Bearer orcas_secret_token_123\n\n{\n  "user": "admin",\n  "action": "grant_access",\n  "system": "Orcas-Territory"\n}'
+      },
+      'dns_query': {
+        proto: 'DNS',
+        srcIp: '192.168.1.105',
+        srcPort: 53123,
+        dstIp: '8.8.8.8',
+        dstPort: 53,
+        ttl: 128,
+        summary: 'DNS Standard Query A internal.corp.network',
+        payload: 'internal.corp.network'
+      },
+      'tls_client_hello': {
+        proto: 'TLS',
+        srcIp: '192.168.1.105',
+        srcPort: 49152,
+        dstIp: '142.250.190.46',
+        dstPort: 443,
+        ttl: 64,
+        summary: 'TLS 1.3 ClientHello (SNI: secure-portal.org)',
+        payload: 'TLSv1.3 Handshake ClientHello\nServer Name Indication: secure-portal.org\nCipher Suites: TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256\nSupported Versions: TLS 1.3, TLS 1.2'
+      },
+      'icmp_ping': {
+        proto: 'ICMP',
+        srcIp: '192.168.1.105',
+        srcPort: 0,
+        dstIp: '1.1.1.1',
+        dstPort: 0,
+        ttl: 255,
+        summary: 'ICMP Echo Request (Ping)',
+        payload: 'Echo (Ping) Request id=0x42fa seq=1 data=OrcasDiagnosticBeacon'
+      }
+    };
+
+    function applyCraftPreset(presetKey) {
+      const p = craftPresets[presetKey];
+      if (!p) return;
+      document.getElementById('craftProto').value = p.proto;
+      document.getElementById('craftSrcIp').value = p.srcIp;
+      document.getElementById('craftSrcPort').value = p.srcPort;
+      document.getElementById('craftDstIp').value = p.dstIp;
+      document.getElementById('craftDstPort').value = p.dstPort;
+      document.getElementById('craftTtl').value = p.ttl;
+      document.getElementById('craftSummary').value = p.summary;
+      document.getElementById('craftPayload').value = p.payload;
+    }
+
+    function editPacketByIndex(idx) {
+      if (!displayedPackets || idx < 0 || idx >= displayedPackets.length) return;
+      const p = displayedPackets[idx];
+      const getField = (name) => {
+        const f = (p.fields || []).find(f => f.name === name);
+        return f ? f.value : '';
+      };
+
+      const src = getField('ip.src') || getField('ipv6.src') || '192.168.1.105';
+      const dst = getField('ip.dst') || getField('ipv6.dst') || '93.184.216.34';
+      const srcPort = parseInt(getField('tcp.src_port') || getField('udp.src_port') || '54321', 10);
+      const dstPort = parseInt(getField('tcp.dst_port') || getField('udp.dst_port') || '80', 10);
+      const proto = p.layers[p.layers.length - 1] || 'TCP';
+      const ttl = parseInt(getField('ip.ttl') || '64', 10);
+
+      document.getElementById('craftSrcIp').value = src;
+      document.getElementById('craftSrcPort').value = isNaN(srcPort) ? 0 : srcPort;
+      document.getElementById('craftDstIp').value = dst;
+      document.getElementById('craftDstPort').value = isNaN(dstPort) ? 0 : dstPort;
+      document.getElementById('craftProto').value = ['HTTP','DNS','TLS','TCP','UDP','ICMP'].includes(proto.toUpperCase()) ? proto.toUpperCase() : 'TCP';
+      document.getElementById('craftTtl').value = isNaN(ttl) ? 64 : ttl;
+      document.getElementById('craftSummary').value = `[EDITED] ${p.summary}`;
+      document.getElementById('craftPayload').value = p.payload_text || p.summary;
+
+      openCraftModal();
+    }
+
+    function editCurrentPacket() {
+      if (selectedPacketIndex >= 0) {
+        closePacketModal();
+        editPacketByIndex(selectedPacketIndex);
+      }
+    }
+
+    async function submitInjectedPacket() {
+      const src_ip = document.getElementById('craftSrcIp').value.trim();
+      const dst_ip = document.getElementById('craftDstIp').value.trim();
+      const src_port = parseInt(document.getElementById('craftSrcPort').value, 10) || null;
+      const dst_port = parseInt(document.getElementById('craftDstPort').value, 10) || null;
+      const protocol = document.getElementById('craftProto').value;
+      const ttl = parseInt(document.getElementById('craftTtl').value, 10) || 64;
+      const summary = document.getElementById('craftSummary').value.trim() || `Injected ${protocol} frame`;
+      const payload = document.getElementById('craftPayload').value;
+
+      if (!src_ip || !dst_ip) {
+        alert('Please provide both Source IP and Destination IP.');
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/v1/inject-packet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ src_ip, dst_ip, src_port, dst_port, protocol, ttl, summary, payload })
+        });
+        const data = await res.json();
+        closeCraftModal();
+        alert(`🚀 Packet Injected Successfully!\n\nID: #${data.packet_id}\nProtocol: ${protocol}\nLength: ${data.injected_bytes} bytes\nStream: ${src_ip}:${src_port || 0} ➔ ${dst_ip}:${dst_port || 0}\n\nThe packet is now live in the stream!`);
+        fetchData();
+      } catch (err) {
+        alert('Failed to inject packet: ' + err);
+      }
     }
 
     setInterval(fetchData, 1000);
