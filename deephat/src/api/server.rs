@@ -1458,7 +1458,16 @@ Accept: */*</textarea>
     }
 
     function protoBadge(proto) {
-      const p = (proto || 'OTHER').toUpperCase();
+      let p = 'OTHER';
+      if (typeof proto === 'number') {
+        if (proto === 6) p = 'TCP';
+        else if (proto === 17) p = 'UDP';
+        else if (proto === 1) p = 'ICMP';
+        else if (proto === 58) p = 'ICMPv6';
+        else p = 'PROTO-' + proto;
+      } else if (proto !== undefined && proto !== null) {
+        p = String(proto).toUpperCase();
+      }
       let cls = 'badge-other';
       if (p.includes('TCP')) cls = 'badge-tcp';
       else if (p.includes('UDP')) cls = 'badge-udp';
@@ -1466,7 +1475,7 @@ Accept: */*</textarea>
       else if (p.includes('HTTP')) cls = 'badge-http';
       else if (p.includes('TLS')) cls = 'badge-tls';
       else if (p.includes('ICMP')) cls = 'badge-icmp';
-      return `<span class="badge ${cls}">${p}</span>`;
+      return `<span class="badge ${cls}">${escapeHtml(p)}</span>`;
     }
 
     let displayedPackets = [];
@@ -2010,18 +2019,18 @@ Accept: */*</textarea>
           packetsData = pktsRes;
           const modal = document.getElementById('packetModal');
           if (!modal || modal.style.display !== 'flex') {
-            renderPackets();
+            try { renderPackets(); } catch(e) { console.error('Packets render error:', e); }
           }
         }
 
         if (flowsRes) {
           flowsData = flowsRes;
-          renderFlows();
+          try { renderFlows(); } catch(e) { console.error('Flows render error:', e); }
         }
 
         if (anomaliesRes) {
           anomaliesData = anomaliesRes;
-          renderAnomalies();
+          try { renderAnomalies(); } catch(e) { console.error('Anomalies render error:', e); }
         }
       } catch (err) {
         console.error('Fetch error:', err);
