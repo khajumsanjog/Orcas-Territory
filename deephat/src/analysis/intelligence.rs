@@ -545,6 +545,8 @@ mod tests {
             summary: "TCP 45678 -> 443".into(),
             layers: vec!["Ethernet".into(), "IPv4".into(), "TCP".into()],
             raw_length: 128,
+            raw_hex: None,
+            payload_text: None,
         };
 
         tracker.update(&decoded);
@@ -563,6 +565,8 @@ mod tests {
             summary: "TCP 45678 -> 443".into(),
             layers: vec!["Ethernet".into(), "IPv4".into(), "TCP".into()],
             raw_length: 256,
+            raw_hex: None,
+            payload_text: None,
         };
         tracker.update(&decoded2);
         let flows = tracker.active_flows();
@@ -595,6 +599,8 @@ mod tests {
             ],
             flow_key: None,
             summary: format!("DNS Query {}", tunnel_query),
+            raw_hex: None,
+            payload_text: None,
         };
 
         let anomalies = engine.process(&pkt);
@@ -631,6 +637,8 @@ mod tests {
                 fields: vec![],
                 flow_key: Some(key),
                 summary: format!("TCP SYN 50000 -> {}", port),
+                raw_hex: None,
+                payload_text: None,
             };
 
             anomalies.extend(engine.process(&pkt));

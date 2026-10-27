@@ -66,6 +66,10 @@ impl ProtocolDecoder {
         let mut layers = Vec::new();
 
         if data.len() < 14 {
+            let hex_slice = &data[..data.len().min(256)];
+            let raw_hex = Some(hex_slice.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" "));
+            let payload_text = Some(hex_slice.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect());
+
             return Ok(DecodedPacket {
                 timestamp_ns,
                 fields,
@@ -73,6 +77,8 @@ impl ProtocolDecoder {
                 summary: format!("Short frame ({} bytes)", data.len()),
                 layers,
                 raw_length: data.len(),
+                raw_hex,
+                payload_text,
             });
         }
 
@@ -186,6 +192,10 @@ impl ProtocolDecoder {
         let flow_key = self.extract_flow_key(data);
         let summary = self.build_summary(&fields, &layers, data.len());
 
+        let hex_slice = &data[..data.len().min(256)];
+        let raw_hex = Some(hex_slice.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" "));
+        let payload_text = Some(hex_slice.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect());
+
         Ok(DecodedPacket {
             timestamp_ns,
             fields,
@@ -193,6 +203,8 @@ impl ProtocolDecoder {
             summary,
             layers,
             raw_length: data.len(),
+            raw_hex,
+            payload_text,
         })
     }
 

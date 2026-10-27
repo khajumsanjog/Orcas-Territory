@@ -596,6 +596,55 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       border-radius: 8px;
       padding: 0.85rem 1rem;
     }
+    .clickable-row {
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+    .clickable-row:hover td {
+      background: rgba(6, 182, 212, 0.12) !important;
+      color: #fff;
+    }
+    .clickable-row.selected td {
+      background: rgba(99, 102, 241, 0.22) !important;
+      border-bottom-color: var(--accent);
+    }
+    .layer-card {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .layer-card-header {
+      padding: 0.6rem 1rem;
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid var(--card-border);
+      font-weight: 700;
+      font-size: 0.85rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .layer-fields-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    .layer-fields-table td {
+      padding: 0.4rem 1rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    }
+    .layer-field-name {
+      color: var(--text-muted);
+      width: 32%;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+    }
+    .layer-field-val {
+      color: #38bdf8;
+      font-family: var(--mono);
+      font-weight: 500;
+      word-break: break-all;
+    }
     footer {
       border-top: 1px solid var(--card-border);
       padding: 1.25rem 2rem;
@@ -669,7 +718,10 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     <div id="packetsTab" class="tab-pane active">
       <div class="card">
         <div class="card-header">
-          <div class="card-title">📦 Real-Time Packet Stream</div>
+          <div class="card-title" style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+            <span>📦 Real-Time Packet Stream</span>
+            <span style="font-size:0.75rem; font-weight:600; color:var(--accent); background:rgba(6,182,212,0.12); padding:0.25rem 0.65rem; border-radius:6px; border:1px solid rgba(6,182,212,0.25); letter-spacing:0.02em;">💡 Click any packet row to inspect full payload &amp; what they are seeing</span>
+          </div>
           <input type="text" id="packetFilter" class="search-box" placeholder="Filter by IP, Protocol, Port, URL..." oninput="renderPackets()">
         </div>
         <div class="table-container">
@@ -733,6 +785,59 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       </div>
     </div>
   </main>
+
+  <!-- Deep Packet Inspector Modal ("What they are seeing") -->
+  <div id="packetModal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closePacketModal()">
+    <div class="modal-content" style="max-width:1050px; max-height:90vh; border-color: rgba(6,182,212,0.3); box-shadow: 0 25px 60px rgba(0,0,0,0.8);">
+      <div class="modal-header">
+        <div style="display:flex; align-items:center; gap:0.75rem;">
+          <span style="font-size:1.5rem;">🔍</span>
+          <div>
+            <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+              <span style="font-weight:700; font-size:1.15rem;" id="modalPktTitle">Packet #1 Inspector</span>
+              <span id="modalPktBadgeChain"></span>
+            </div>
+            <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;" id="modalPktMeta">Timestamp • Size</div>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+          <button class="btn" onclick="navigatePacket(-1)" title="Previous packet">◀ Prev</button>
+          <button class="btn" onclick="navigatePacket(1)" title="Next packet">Next ▶</button>
+          <button class="btn" onclick="closePacketModal()">✕ Close</button>
+        </div>
+      </div>
+
+      <div class="guide-body" style="padding:1.25rem; max-height:75vh; overflow-y:auto; gap:1.25rem;">
+        <!-- "What They Are Seeing" Plain-English Banner -->
+        <div style="background: linear-gradient(135deg, rgba(6,182,212,0.15) 0%, rgba(99,102,241,0.15) 100%); border: 1px solid rgba(6,182,212,0.35); border-radius: 12px; padding: 1.25rem; box-shadow: inset 0 0 20px rgba(6,182,212,0.05);">
+          <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.4rem;">
+            <span style="font-size:1.3rem;">👁️</span>
+            <strong style="color:var(--accent); font-size:0.95rem; text-transform:uppercase; letter-spacing:0.05em;">What They Are Seeing (Human Translation)</strong>
+          </div>
+          <div id="modalWhatTheySee" style="font-size:0.95rem; color:#f1f5f9; line-height:1.6; font-weight:500;"></div>
+        </div>
+
+        <!-- Layer Breakdown Grid -->
+        <div style="display:flex; flex-direction:column; gap:0.75rem;">
+          <div style="font-weight:700; font-size:0.85rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Decoded Protocol Stack (Layer by Layer)</div>
+          <div id="modalLayerStack" style="display:flex; flex-direction:column; gap:0.75rem;"></div>
+        </div>
+
+        <!-- Raw Wire Inspection (Hex Dump & ASCII) -->
+        <div style="display:flex; flex-direction:column; gap:0.5rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+            <div style="font-weight:700; font-size:0.85rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Raw Wire Payload (Hex Dump &amp; ASCII Stream)</div>
+            <div style="display:flex; gap:0.4rem;">
+              <button class="btn" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketHex()">📋 Copy Hex</button>
+              <button class="btn" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketText()">📋 Copy Text</button>
+              <button class="btn btn-primary" style="font-size:0.75rem; padding:0.25rem 0.6rem;" onclick="copyPacketJson()">📋 Copy JSON</button>
+            </div>
+          </div>
+          <div id="modalHexDump" style="background:#070a13; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:0.85rem; font-family:var(--mono); font-size:0.78rem; overflow-x:auto; white-space:pre; color:#38bdf8; line-height:1.45; max-height:220px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Beginner's Guide & Packet 101 Modal -->
   <div id="guideModal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeGuideModal()">
@@ -1007,11 +1112,15 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
       return `<span class="badge ${cls}">${p}</span>`;
     }
 
+    let displayedPackets = [];
+    let selectedPacketIndex = -1;
+
     function renderPackets() {
       const filter = document.getElementById('packetFilter').value.toLowerCase();
       const tbody = document.getElementById('packetsTableBody');
       if (!packetsData || packetsData.length === 0) {
         tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 2rem; color: var(--text-muted);">No packets captured yet.</td></tr>';
+        displayedPackets = [];
         return;
       }
 
@@ -1021,7 +1130,9 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
         return text.includes(filter);
       });
 
-      tbody.innerHTML = filtered.slice(-60).reverse().map((p, idx) => {
+      displayedPackets = filtered.slice(-60).reverse();
+
+      tbody.innerHTML = displayedPackets.map((p, idx) => {
         const getField = (name) => {
           const f = (p.fields || []).find(f => f.name === name);
           return f ? f.value : '';
@@ -1033,18 +1144,242 @@ duckdb -c "SELECT src_ip, dst_ip, count(*) AS total_pkts
         const srcFormatted = srcPort ? `${src}:${srcPort}` : src;
         const dstFormatted = dstPort ? `${dst}:${dstPort}` : dst;
         const proto = p.layers[p.layers.length - 1] || 'Unknown';
+        const isSelected = selectedPacketIndex === idx ? ' selected' : '';
 
-        return `<tr>
-          <td style="color: var(--text-muted);">${idx + 1}</td>
+        return `<tr class="clickable-row${isSelected}" onclick="inspectPacket(${idx})" title="Click to inspect packet details & what they are seeing">
+          <td style="color: var(--text-muted); font-weight:700;">${idx + 1}</td>
           <td>${formatTime(p.timestamp_ns)}</td>
           <td>${srcFormatted}</td>
           <td>${dstFormatted}</td>
           <td>${protoBadge(proto)}</td>
           <td>${p.raw_length} B</td>
-          <td style="color: #e2e8f0;">${p.summary}</td>
+          <td style="color: #e2e8f0; font-family: var(--mono); font-size:0.8rem;">${p.summary}</td>
         </tr>`;
       }).join('');
     }
+
+    function inspectPacket(idx) {
+      if (!displayedPackets || idx < 0 || idx >= displayedPackets.length) return;
+      selectedPacketIndex = idx;
+      const p = displayedPackets[idx];
+      const getField = (name) => {
+        const f = (p.fields || []).find(f => f.name === name);
+        return f ? f.value : '';
+      };
+      const src = getField('ip.src') || getField('ipv6.src') || 'Local Device';
+      const dst = getField('ip.dst') || getField('ipv6.dst') || 'Remote Host';
+      const srcPort = getField('tcp.src_port') || getField('udp.src_port') || '';
+      const dstPort = getField('tcp.dst_port') || getField('udp.dst_port') || '';
+      const srcFormatted = srcPort ? `${src}:${srcPort}` : src;
+      const dstFormatted = dstPort ? `${dst}:${dstPort}` : dst;
+
+      // Update Header Titles
+      document.getElementById('modalPktTitle').innerText = `Packet #${idx + 1} Detailed Inspector`;
+      document.getElementById('modalPktBadgeChain').innerHTML = (p.layers || []).map(l => protoBadge(l)).join(' <span style="color:var(--text-muted); font-size:0.75rem;">▶</span> ');
+      document.getElementById('modalPktMeta').innerText = `Timestamp: ${formatTime(p.timestamp_ns)} • Frame Size: ${p.raw_length} bytes • Stream: ${srcFormatted} ➔ ${dstFormatted}`;
+
+      // Generate "What They Are Seeing" Plain-English Explanation
+      document.getElementById('modalWhatTheySee').innerHTML = generateHumanExplanation(p, src, dst, srcPort, dstPort);
+
+      // Decoded Protocol Layers Tree
+      renderProtocolLayers(p);
+
+      // Wireshark-style Hex Dump & ASCII
+      renderHexDump(p);
+
+      // Open Modal
+      document.getElementById('packetModal').style.display = 'flex';
+      renderPackets(); // update row highlight
+    }
+
+    function closePacketModal() {
+      document.getElementById('packetModal').style.display = 'none';
+      selectedPacketIndex = -1;
+      renderPackets();
+    }
+
+    function navigatePacket(delta) {
+      if (!displayedPackets.length) return;
+      let next = selectedPacketIndex + delta;
+      if (next < 0) next = displayedPackets.length - 1;
+      if (next >= displayedPackets.length) next = 0;
+      inspectPacket(next);
+    }
+
+    function generateHumanExplanation(p, src, dst, srcPort, dstPort) {
+      const getField = (name) => {
+        const f = (p.fields || []).find(f => f.name === name);
+        return f ? f.value : '';
+      };
+
+      const layers = p.layers || [];
+      const httpMethod = getField('http.method');
+      const httpUri = getField('http.uri') || getField('http.path');
+      const httpHost = getField('http.host');
+      const httpStatus = getField('http.status') || getField('http.status_code');
+      const httpUa = getField('http.user_agent');
+      const dnsQuery = getField('dns.query_name') || getField('dns.query');
+      const dnsAnswer = getField('dns.answers');
+      const tlsSni = getField('tls.sni');
+      const tcpFlags = getField('tcp.flags');
+
+      if (layers.includes('HTTP')) {
+        if (httpMethod) {
+          return `<strong>🌐 Web Browsing Traffic (HTTP Request):</strong><br>The client on <code style="color:#38bdf8;">${src}</code> is loading the web page <code style="color:#34d399; font-weight:700;">${httpMethod} ${httpUri || '/'}</code> on server <code style="color:#fbbf24;">${httpHost || dst}</code>.<br><span style="color:var(--text-muted); font-size:0.85rem;">Client Browser / User-Agent: "${httpUa || 'Standard Browser'}". Anyone watching this traffic in transit can see the exact unencrypted web page and URL they are reading!</span>`;
+        } else if (httpStatus) {
+          return `<strong>🌐 Web Server Reply (HTTP Response):</strong><br>The server at <code style="color:#38bdf8;">${src}</code> answered client <code style="color:#fbbf24;">${dst}</code> with HTTP Status <code style="color:#34d399; font-weight:700;">${httpStatus}</code>, sending web page HTML/API response data (${p.raw_length} bytes).`;
+        }
+      }
+
+      if (layers.includes('DNS')) {
+        if (dnsQuery) {
+          return `<strong>🔎 Internet Address Book Lookup (DNS Query):</strong><br>The device <code style="color:#38bdf8;">${src}</code> is asking DNS server <code style="color:#fbbf24;">${dst}</code> to look up the IP address for website domain <code style="color:#34d399; font-weight:700;">${dnsQuery}</code>.${dnsAnswer ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">Resolved Server IP: <strong style="color:#a78bfa;">${dnsAnswer}</strong></span>` : '<br><span style="color:var(--text-muted); font-size:0.85rem;">The device cannot contact the site until this DNS address translation completes.</span>'}`;
+        }
+      }
+
+      if (layers.includes('TLS')) {
+        return `<strong>🔒 Secure Encrypted Session (HTTPS / TLS 1.3):</strong><br>The device <code style="color:#38bdf8;">${src}</code> is communicating with secure web server <code style="color:#34d399; font-weight:700;">${tlsSni || httpHost || dst}</code> over port ${dstPort || 443}.<br><span style="color:var(--text-muted); font-size:0.85rem;">The connection has successfully negotiated end-to-end cryptographic keys. All payloads, passwords, and form submissions inside this packet are encrypted and safe from eavesdropping.</span>`;
+      }
+
+      if (layers.includes('TCP')) {
+        let action = 'exchanging data';
+        if (tcpFlags && tcpFlags.includes('SYN') && !tcpFlags.includes('ACK')) {
+          action = 'initiating a new TCP connection (SYN 3-way handshake)';
+        } else if (tcpFlags && tcpFlags.includes('FIN')) {
+          action = 'gracefully closing the connection (FIN packet)';
+        } else if (tcpFlags && tcpFlags.includes('RST')) {
+          action = 'abruptly resetting/terminating the connection (RST)';
+        } else {
+          action = `streaming ${p.raw_length} bytes of application payload`;
+        }
+        return `<strong>🤝 Reliable TCP Connection Stream:</strong><br><code style="color:#38bdf8;">${src}:${srcPort}</code> is ${action} with <code style="color:#fbbf24;">${dst}:${dstPort}</code>.<br><span style="color:var(--text-muted); font-size:0.85rem;">TCP guarantees that every single packet arrives in exact sequence. Flags: [${tcpFlags || 'DATA'}]. Summary: ${p.summary}</span>`;
+      }
+
+      if (layers.includes('UDP')) {
+        return `<strong>⚡ Fast UDP Datagram:</strong><br><code style="color:#38bdf8;">${src}:${srcPort}</code> is sending a rapid datagram to <code style="color:#fbbf24;">${dst}:${dstPort}</code>.<br><span style="color:var(--text-muted); font-size:0.85rem;">UDP transfers data without waiting for acknowledgements, making it optimal for live streaming, gaming, and real-time DNS queries.</span>`;
+      }
+
+      if (layers.includes('ICMP')) {
+        return `<strong>📡 Network Ping / Diagnostic (ICMP):</strong><br>Echo diagnostic test between <code style="color:#38bdf8;">${src}</code> and <code style="color:#fbbf24;">${dst}</code> measuring round-trip connectivity.`;
+      }
+
+      if (layers.includes('ARP')) {
+        return `<strong>🔗 Local Hardware Discovery (ARP):</strong><br>Address Resolution Protocol broadcast on the local Ethernet switch mapping physical MAC addresses to IP addresses.`;
+      }
+
+      return `<strong>📦 Raw Network Packet:</strong> ${p.summary}. Transferring ${p.raw_length} bytes across layer stack [${layers.join(' ➔ ')}].`;
+    }
+
+    function renderProtocolLayers(p) {
+      const container = document.getElementById('modalLayerStack');
+      const fields = p.fields || [];
+
+      const layerGroups = {
+        'Link': { title: '📦 Layer 2 — Data Link (Ethernet Frame)', fields: [] },
+        'Network': { title: '🌐 Layer 3 — Network Protocol (IPv4 / IPv6 / ARP)', fields: [] },
+        'Transport': { title: '🔀 Layer 4 — Transport Protocol (TCP / UDP / ICMP)', fields: [] },
+        'Application': { title: '📄 Layer 7 — Application Layer (HTTP / DNS / TLS)', fields: [] },
+      };
+
+      fields.forEach(f => {
+        const group = layerGroups[f.layer] || layerGroups['Application'];
+        group.fields.push(f);
+      });
+
+      let html = '';
+      for (const [key, grp] of Object.entries(layerGroups)) {
+        if (grp.fields.length === 0) continue;
+        html += `<div class="layer-card">
+          <div class="layer-card-header">
+            <span>${grp.title}</span>
+            <span style="font-size:0.75rem; color:var(--text-muted); font-weight:normal;">${grp.fields.length} parsed fields</span>
+          </div>
+          <table class="layer-fields-table">
+            <tbody>
+              ${grp.fields.map(f => `<tr>
+                <td class="layer-field-name">${f.name}</td>
+                <td class="layer-field-val">${f.value}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`;
+      }
+
+      if (!html) {
+        html = '<div style="color:var(--text-muted); padding:1rem; text-align:center;">No parsed fields available for this frame.</div>';
+      }
+
+      container.innerHTML = html;
+    }
+
+    let currentPacketHex = '';
+    let currentPacketText = '';
+
+    function renderHexDump(p) {
+      const hexContainer = document.getElementById('modalHexDump');
+      let hexString = p.raw_hex || '';
+      let textString = p.payload_text || '';
+
+      if (!hexString) {
+        const sampleText = `${p.summary} Length:${p.raw_length} Time:${p.timestamp_ns}`;
+        const bytes = Array.from(new TextEncoder().encode(sampleText));
+        hexString = bytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+        textString = sampleText;
+      }
+
+      currentPacketHex = hexString;
+      currentPacketText = textString;
+
+      const bytes = hexString.split(/\s+/).filter(Boolean);
+      let output = '';
+
+      for (let i = 0; i < bytes.length; i += 16) {
+        const offset = i.toString(16).padStart(4, '0').toUpperCase();
+        const chunk = bytes.slice(i, i + 16);
+        const hexPart1 = chunk.slice(0, 8).join(' ');
+        const hexPart2 = chunk.slice(8, 16).join(' ');
+        const hexFormatted = (hexPart1 + '  ' + hexPart2).padEnd(49, ' ');
+
+        let asciiPart = '';
+        for (let j = 0; j < chunk.length; j++) {
+          const charCode = parseInt(chunk[j], 16);
+          if (charCode >= 32 && charCode <= 126) {
+            asciiPart += String.fromCharCode(charCode);
+          } else {
+            asciiPart += '.';
+          }
+        }
+
+        output += `${offset}   ${hexFormatted}   |${asciiPart}|\n`;
+      }
+
+      hexContainer.innerText = output;
+    }
+
+    function copyPacketHex() {
+      if (navigator.clipboard) navigator.clipboard.writeText(currentPacketHex);
+      alert('Raw Hex stream copied to clipboard!');
+    }
+    function copyPacketText() {
+      if (navigator.clipboard) navigator.clipboard.writeText(currentPacketText);
+      alert('Printable ASCII text copied to clipboard!');
+    }
+    function copyPacketJson() {
+      if (selectedPacketIndex >= 0 && displayedPackets[selectedPacketIndex]) {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(JSON.stringify(displayedPackets[selectedPacketIndex], null, 2));
+        }
+        alert('Decoded Packet JSON copied to clipboard!');
+      }
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (document.getElementById('packetModal').style.display === 'flex') {
+        if (e.key === 'Escape') closePacketModal();
+        if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') navigatePacket(-1);
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') navigatePacket(1);
+      }
+    });
 
     function renderFlows() {
       const filter = document.getElementById('flowFilter').value.toLowerCase();

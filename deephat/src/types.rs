@@ -58,7 +58,7 @@ pub struct CapturedPacket {
 // ─── Decoded Packet ──────────────────────────────────────────────────────────
 
 /// A fully decoded packet with parsed fields and optional flow key.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecodedPacket {
     pub timestamp_ns: u64,
     pub fields: Vec<ParsedField>,
@@ -66,6 +66,10 @@ pub struct DecodedPacket {
     pub summary: String,
     pub layers: Vec<String>,
     pub raw_length: usize,
+    #[serde(default)]
+    pub raw_hex: Option<String>,
+    #[serde(default)]
+    pub payload_text: Option<String>,
 }
 
 /// A single parsed field from a protocol dissector.
