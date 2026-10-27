@@ -181,7 +181,7 @@ impl FlowTracker {
 
 // ─── Anomaly Detector ────────────────────────────────────────────────────────
 
-/// Detects anomalous traffic patterns.
+/// Detects anomalous traffic patterns and sensitive data leaks.
 pub struct AnomalyDetector {
     config: AnalysisConfig,
     /// Baseline DNS query lengths for tunneling detection.
@@ -190,25 +190,35 @@ pub struct AnomalyDetector {
     byte_rate_baselines: HashMap<String, Vec<f64>>,
     /// Port scan tracking: src_ip → set of dst_ports in recent window.
     port_scan_tracker: HashMap<String, Vec<u16>>,
+    /// Defensive secrets and DLP sentinel engine
+    pub secrets_sentinel: crate::analysis::secrets_sentinel::SecretsSentinel,
 }
 
 impl AnomalyDetector {
     pub fn new(config: &AnalysisConfig) -> Self {
+        let (secrets_sentinel, _) = crate::analysis::secrets_sentinel::SecretsSentinel::new();
         Self {
             config: config.clone(),
             dns_query_length_baseline: Vec::new(),
             byte_rate_baselines: HashMap::new(),
             port_scan_tracker: HashMap::new(),
+            secrets_sentinel,
         }
     }
 
-    /// Analyze a decoded packet for anomalies.
+    /// Analyze a decoded packet for anomalies and security vulnerabilities.
     pub fn analyze(
         &mut self,
         packet: &DecodedPacket,
         flow_tracker: &FlowTracker,
     ) -> Vec<Anomaly> {
         let mut anomalies = Vec::new();
+
+        // 1. Secrets & Data Leak Sentinel
+        let secret_alerts = self.secrets_sentinel.analyze(packet);
+        for alert in secret_alerts {
+            anomalies.push(alert.to_anomaly());
+        }
 
         if self.config.detect_dns_tunneling {
             if let Some(a) = self.check_dns_tunneling(packet) {

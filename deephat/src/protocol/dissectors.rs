@@ -653,8 +653,67 @@ impl Dissector for HttpDissector {
                             layer: ProtocolLayer::Application,
                         });
                     }
-                    _ => {}
+                    "authorization" => {
+                        fields.push(ParsedField {
+                            name: "http.authorization".into(),
+                            value: val.to_string(),
+                            offset,
+                            length: 0,
+                            layer: ProtocolLayer::Application,
+                        });
+                    }
+                    "cache-control" => {
+                        fields.push(ParsedField {
+                            name: "http.cache_control".into(),
+                            value: val.to_string(),
+                            offset,
+                            length: 0,
+                            layer: ProtocolLayer::Application,
+                        });
+                    }
+                    "cookie" => {
+                        fields.push(ParsedField {
+                            name: "http.cookie".into(),
+                            value: val.to_string(),
+                            offset,
+                            length: 0,
+                            layer: ProtocolLayer::Application,
+                        });
+                    }
+                    other => {
+                        fields.push(ParsedField {
+                            name: format!("http.header.{}", other),
+                            value: val.to_string(),
+                            offset,
+                            length: 0,
+                            layer: ProtocolLayer::Application,
+                        });
+                    }
                 }
+            }
+        }
+
+        if let Some(body_idx) = text.find("\r\n\r\n") {
+            let body = &text[body_idx + 4..];
+            if !body.is_empty() {
+                fields.push(ParsedField {
+                    name: "http.body".into(),
+                    value: body.to_string(),
+                    offset: offset + body_idx + 4,
+                    length: body.len(),
+                    layer: ProtocolLayer::Application,
+                });
+            }
+        } else if let Some(body_idx) = text.find("\n\n") {
+            let body = &text[body_idx + 2..];
+            if !body.is_empty() {
+                fields.push(ParsedField {
+                    name: "http.body".into(),
+                    value: body.to_string(),
+                    offset: offset + body_idx + 2,
+                    length: body.len(),
+                    layer: ProtocolLayer::Application,
+                });
             }
         }
 

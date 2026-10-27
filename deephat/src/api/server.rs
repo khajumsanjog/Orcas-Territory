@@ -709,6 +709,17 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       margin-top: 0.3rem;
       color: #cbd5e1;
     }
+    .remediation-tag {
+      display: block;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #34d399;
+      padding: 0.4rem 0.6rem;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      margin-top: 0.5rem;
+      line-height: 1.4;
+    }
     .modal-overlay {
       position: fixed;
       top: 0; left: 0; right: 0; bottom: 0;
@@ -1940,13 +1951,17 @@ Accept: */*</textarea>
 
       container.innerHTML = anomaliesData.slice().reverse().map(a => {
         const sevClass = a.severity === 'Critical' ? 'badge-critical' : a.severity === 'Warning' ? 'badge-warning' : 'badge-info';
-        const evidenceTags = (a.evidence || []).map(e => `<span class="evidence-tag">${e}</span>`).join('');
+        const remediation = (a.evidence || []).find(e => e.startsWith('Remediation: '));
+        const otherEvidence = (a.evidence || []).filter(e => !e.startsWith('Remediation: '));
+        const evidenceTags = otherEvidence.map(e => `<span class="evidence-tag">${e}</span>`).join('');
+        const remediationHtml = remediation ? `<div class="remediation-tag">🛡️ <strong>Security Remediation:</strong> ${remediation.replace('Remediation: ', '')}</div>` : '';
         return `<div class="anomaly-card">
           <div class="anomaly-header">
             <span class="anomaly-title">${a.category}: ${a.description}</span>
             <span class="badge ${sevClass}">${a.severity}</span>
           </div>
           <div>${evidenceTags}</div>
+          ${remediationHtml}
         </div>`;
       }).join('');
     }

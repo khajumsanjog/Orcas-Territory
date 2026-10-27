@@ -119,8 +119,98 @@ impl DecodedPacket {
 
     pub fn http_uri(&self) -> Option<String> {
         self.get_field("http.uri")
+            .or_else(|| self.get_field("http.url"))
             .or_else(|| self.get_field("http.path"))
             .map(|s| s.to_string())
+    }
+
+    pub fn is_tls(&self) -> bool {
+        self.layers.iter().any(|l| l.eq_ignore_ascii_case("tls"))
+    }
+
+    pub fn http_method(&self) -> Option<&str> {
+        self.get_field("http.method")
+    }
+
+    pub fn http_host(&self) -> Option<&str> {
+        self.get_field("http.host")
+    }
+
+    pub fn http_path(&self) -> Option<&str> {
+        self.get_field("http.url")
+            .or_else(|| self.get_field("http.uri"))
+            .or_else(|| self.get_field("http.path"))
+    }
+
+    pub fn http_url(&self) -> Option<String> {
+        let scheme = if self.is_tls() { "https" } else { "http" };
+        let host = self.http_host().unwrap_or("localhost");
+        let path = self.http_path().unwrap_or("/");
+        Some(format!("{}://{}{}", scheme, host, path))
+    }
+
+    pub fn http_query(&self) -> Option<String> {
+        if let Some(path) = self.http_path() {
+            if let Some(pos) = path.find('?') {
+                return Some(path[pos + 1..].to_string());
+            }
+        }
+        None
+    }
+
+    pub fn http_body(&self) -> Option<&str> {
+        self.get_field("http.body")
+            .or_else(|| self.payload_text.as_deref())
+    }
+
+    pub fn is_response(&self) -> bool {
+        self.get_field("http.response").is_some()
+    }
+
+    pub fn get_header(&self, name: &str) -> Option<String> {
+        let direct_key = format!("http.{}", name.to_lowercase().replace('-', "_"));
+        if let Some(val) = self.get_field(&direct_key) {
+            return Some(val.to_string());
+        }
+        let header_key = format!("http.header.{}", name.to_lowercase());
+        if let Some(val) = self.get_field(&header_key) {
+            return Some(val.to_string());
+        }
+        // Fallback search through payload text if available
+        if let Some(ref text) = self.payload_text {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case(name) {
+                        return Some(v.trim().to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn source_ip(&self) -> IpAddr {
+        if let Some(flow) = &self.flow_key {
+            return flow.src_ip;
+        }
+        if let Some(s) = self.get_field("ip.src").or_else(|| self.get_field("ipv6.src")) {
+            if let Ok(ip) = s.parse::<IpAddr>() {
+                return ip;
+            }
+        }
+        IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1))
+    }
+
+    pub fn dest_ip(&self) -> IpAddr {
+        if let Some(flow) = &self.flow_key {
+            return flow.dst_ip;
+        }
+        if let Some(s) = self.get_field("ip.dst").or_else(|| self.get_field("ipv6.dst")) {
+            if let Ok(ip) = s.parse::<IpAddr>() {
+                return ip;
+            }
+        }
+        IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1))
     }
 
     pub fn source_addr(&self) -> String {
