@@ -72,6 +72,92 @@ pub struct DecodedPacket {
     pub payload_text: Option<String>,
 }
 
+impl DecodedPacket {
+    pub fn get_field(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|f| f.name == name).map(|f| f.value.as_str())
+    }
+
+    pub fn get_field_mut(&mut self, name: &str) -> Option<&mut ParsedField> {
+        self.fields.iter_mut().find(|f| f.name == name)
+    }
+
+    pub fn set_field(&mut self, name: &str, value: String) {
+        if let Some(f) = self.get_field_mut(name) {
+            f.value = value;
+        } else {
+            self.fields.push(ParsedField {
+                name: name.to_string(),
+                value,
+                offset: 0,
+                length: 0,
+                layer: ProtocolLayer::Application,
+            });
+        }
+    }
+
+    pub fn is_dns(&self) -> bool {
+        self.layers.iter().any(|l| l.eq_ignore_ascii_case("dns"))
+    }
+
+    pub fn dns_query(&self) -> Option<String> {
+        self.get_field("dns.query_name")
+            .or_else(|| self.get_field("dns.query"))
+            .map(|s| s.to_string())
+    }
+
+    pub fn is_tls_handshake(&self) -> bool {
+        self.layers.iter().any(|l| l.eq_ignore_ascii_case("tls"))
+    }
+
+    pub fn tls_sni(&self) -> Option<String> {
+        self.get_field("tls.sni").map(|s| s.to_string())
+    }
+
+    pub fn http_user_agent(&self) -> Option<String> {
+        self.get_field("http.user_agent").map(|s| s.to_string())
+    }
+
+    pub fn http_uri(&self) -> Option<String> {
+        self.get_field("http.uri")
+            .or_else(|| self.get_field("http.path"))
+            .map(|s| s.to_string())
+    }
+
+    pub fn source_addr(&self) -> String {
+        let ip = self.get_field("ip.src")
+            .or_else(|| self.get_field("ipv6.src"))
+            .unwrap_or("0.0.0.0");
+        let port = self.get_field("tcp.src_port")
+            .or_else(|| self.get_field("udp.src_port"));
+        if let Some(p) = port {
+            format!("{}:{}", ip, p)
+        } else {
+            ip.to_string()
+        }
+    }
+
+    pub fn dest_addr(&self) -> String {
+        let ip = self.get_field("ip.dst")
+            .or_else(|| self.get_field("ipv6.dst"))
+            .unwrap_or("0.0.0.0");
+        let port = self.get_field("tcp.dst_port")
+            .or_else(|| self.get_field("udp.dst_port"));
+        if let Some(p) = port {
+            format!("{}:{}", ip, p)
+        } else {
+            ip.to_string()
+        }
+    }
+
+    pub fn set_source_ip(&mut self, new_ip: &str) {
+        self.set_field("ip.src", new_ip.to_string());
+    }
+
+    pub fn set_ttl(&mut self, ttl: u8) {
+        self.set_field("ip.ttl", ttl.to_string());
+    }
+}
+
 /// A single parsed field from a protocol dissector.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedField {
