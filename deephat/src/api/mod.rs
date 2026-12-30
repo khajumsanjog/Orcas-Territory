@@ -1,4 +1,5 @@
-//! API module — REST and GraphQL endpoints.
+//! HTTP API module.
 
-pub mod server;
+pub mod credentials_routes;
 pub mod graphql;
+pub mod server;

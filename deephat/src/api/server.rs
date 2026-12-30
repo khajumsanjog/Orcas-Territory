@@ -32,6 +32,7 @@ pub struct AppState {
     pub flow_records: Arc<RwLock<Vec<FlowRecord>>>,
     pub anomalies: Arc<RwLock<Vec<Anomaly>>>,
     pub stats: Arc<RwLock<CaptureStats>>,
+    pub credentials: Arc<crate::analysis::credential_vault::CredentialVault>,
 }
 
 // ─── REST Responses ──────────────────────────────────────────────────────────
@@ -75,6 +76,7 @@ pub async fn start_server(config: &ApiConfig, state: Arc<AppState>) -> anyhow::R
         .route("/api/v1/flows", get(flows_handler))
         .route("/api/v1/anomalies", get(anomalies_handler))
         .route("/api/v1/interfaces", get(interfaces_handler))
+        .merge(super::credentials_routes::router())
         .route("/api/v1/clean-data", post(clean_data_handler))
         .route("/api/v1/inject-packet", post(inject_packet_handler))
         .merge(graphql_routes)

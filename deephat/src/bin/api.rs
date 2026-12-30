@@ -1,6 +1,4 @@
 //! DeepHat — API-only binary
-//!
-//! Runs the capture pipeline with REST/GraphQL API (no TUI).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,6 +7,7 @@ use clap::Parser;
 use tokio::sync::RwLock;
 use tracing::{error, info};
 
+use deephat::analysis::credential_vault::CredentialVault;
 use deephat::analysis::intelligence::IntelligenceEngine;
 use deephat::api::server::{self, AppState};
 use deephat::capture::engine::CaptureEngine;
@@ -28,6 +27,10 @@ struct Cli {
     config: Option<String>,
     #[arg(long, default_value = "8080")]
     port: u16,
+    #[arg(long)]
+    save_creds: Option<String>,
+    #[arg(long)]
+    hashcat_out: Option<String>,
 }
 
 #[tokio::main]
@@ -49,7 +52,27 @@ async fn main() -> anyhow::Result<()> {
 
     let capture_engine = Arc::new(CaptureEngine::new(config.capture.clone()));
     let decoder = Arc::new(ProtocolDecoder::new());
-    let mut intelligence = IntelligenceEngine::new(&config.analysis);
+
+    let (vault, vault_rx) = CredentialVault::new();
+
+    if let Some(path) = cli.save_creds.clone() {
+        let mut rx = vault_rx.resubscribe();
+        tokio::spawn(async move {
+            while let Ok(c) = rx.recv().await {
+                let _ = CredentialVault::append_plain(&path, &c);
+            }
+        });
+    }
+    if let Some(path) = cli.hashcat_out.clone() {
+        let mut rx = vault_rx.resubscribe();
+        tokio::spawn(async move {
+            while let Ok(c) = rx.recv().await {
+                let _ = CredentialVault::append_hashcat(&path, &c);
+            }
+        });
+    }
+
+    let mut intelligence = IntelligenceEngine::new(&config.analysis, Arc::clone(&vault));
     let mut storage = ParquetStorage::new(config.storage.clone());
 
     let shared_packets: Arc<RwLock<Vec<DecodedPacket>>> = Arc::new(RwLock::new(Vec::new()));
@@ -59,16 +82,15 @@ async fn main() -> anyhow::Result<()> {
 
     let mut packet_rx = capture_engine.start().await?;
 
-    // API state
     let api_state = Arc::new(AppState {
         capture_engine: Arc::clone(&capture_engine),
         packets: Arc::clone(&shared_packets),
         flow_records: Arc::clone(&shared_flows),
         anomalies: Arc::clone(&shared_anomalies),
         stats: Arc::clone(&shared_stats),
+        credentials: Arc::clone(&vault),
     });
 
-    // Start API server
     let api_config = config.api.clone();
     let api_state_clone = Arc::clone(&api_state);
     tokio::spawn(async move {
@@ -76,9 +98,8 @@ async fn main() -> anyhow::Result<()> {
             error!("API server error: {}", e);
         }
     });
-    println!("🌐 Orcas-Territory Web Dashboard is live at: http://localhost:{}", config.api.port);
+    println!("🌐 Web Dashboard live at: http://localhost:{}", config.api.port);
 
-    // Processing pipeline
     let packets_ref = Arc::clone(&shared_packets);
     let flows_ref = Arc::clone(&shared_flows);
     let anomalies_ref = Arc::clone(&shared_anomalies);
@@ -124,6 +145,5 @@ async fn main() -> anyhow::Result<()> {
     capture_engine.stop();
     pipeline.abort();
 
-    info!("DeepHat API server shutting down");
     Ok(())
 }

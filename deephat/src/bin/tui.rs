@@ -1,6 +1,4 @@
 //! DeepHat — TUI-only binary
-//!
-//! Launches the terminal UI with a live capture pipeline.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,6 +6,7 @@ use std::time::Instant;
 use clap::Parser;
 use tokio::sync::RwLock;
 
+use deephat::analysis::credential_vault::CredentialVault;
 use deephat::analysis::intelligence::IntelligenceEngine;
 use deephat::capture::engine::CaptureEngine;
 use deephat::config::DeepHatConfig;
@@ -24,6 +23,10 @@ struct Cli {
     filter: Option<String>,
     #[arg(short, long)]
     config: Option<String>,
+    #[arg(long)]
+    save_creds: Option<String>,
+    #[arg(long)]
+    hashcat_out: Option<String>,
 }
 
 #[tokio::main]
@@ -38,7 +41,27 @@ async fn main() -> anyhow::Result<()> {
 
     let capture_engine = Arc::new(CaptureEngine::new(config.capture.clone()));
     let decoder = Arc::new(ProtocolDecoder::new());
-    let mut intelligence = IntelligenceEngine::new(&config.analysis);
+
+    let (vault, vault_rx) = CredentialVault::new();
+
+    if let Some(path) = cli.save_creds.clone() {
+        let mut rx = vault_rx.resubscribe();
+        tokio::spawn(async move {
+            while let Ok(c) = rx.recv().await {
+                let _ = CredentialVault::append_plain(&path, &c);
+            }
+        });
+    }
+    if let Some(path) = cli.hashcat_out.clone() {
+        let mut rx = vault_rx.resubscribe();
+        tokio::spawn(async move {
+            while let Ok(c) = rx.recv().await {
+                let _ = CredentialVault::append_hashcat(&path, &c);
+            }
+        });
+    }
+
+    let mut intelligence = IntelligenceEngine::new(&config.analysis, Arc::clone(&vault));
 
     let shared_packets: Arc<RwLock<Vec<DecodedPacket>>> = Arc::new(RwLock::new(Vec::new()));
     let shared_flows: Arc<RwLock<Vec<FlowRecord>>> = Arc::new(RwLock::new(Vec::new()));
@@ -90,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
         flows: Arc::clone(&shared_flows),
         anomalies: Arc::clone(&shared_anomalies),
         stats: Arc::clone(&shared_stats),
+        vault: Arc::clone(&vault),
     };
 
     app::run_tui(tui_state).await?;

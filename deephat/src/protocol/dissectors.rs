@@ -1,13 +1,17 @@
 //! DeepHat — Built-in protocol dissectors.
 //!
 //! Each dissector implements the [`Dissector`](super::decoder::Dissector) trait
-//! and is automatically registered in the decoder engine.
+//! and is registered in the decoder engine.
 
 use crate::types::{ParsedField, ProtocolLayer};
 use anyhow::Result;
 use std::fmt::Write;
 
 use super::decoder::Dissector;
+
+/// Bodies are truncated at this size. Enough for a login form, small enough
+/// that a file download can't balloon memory.
+const MAX_BODY: usize = 8192;
 
 // ─── Ethernet ────────────────────────────────────────────────────────────────
 
@@ -526,14 +530,13 @@ impl Dissector for DnsDissector {
             },
         ];
 
-        // Try to extract the query domain name
         if qdcount > 0 && d.len() > 12 {
             if let Some(domain) = parse_dns_name(d, 12) {
                 fields.push(ParsedField {
                     name: "dns.query_name".into(),
                     value: domain,
                     offset: offset + 12,
-                    length: 0, // variable
+                    length: 0,
                     layer: ProtocolLayer::Application,
                 });
             }
@@ -569,18 +572,27 @@ impl Dissector for HttpDissector {
 
     fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
         let payload = &data[offset..];
-        let text = String::from_utf8_lossy(payload);
         let mut fields = Vec::new();
 
-        let lines: Vec<&str> = text.split("\r\n").collect();
+        // Locate the blank line that ends the headers — on raw BYTES, so the
+        // index stays valid even when the body is not valid UTF-8.
+        let hdr_end = memchr::memmem::find(payload, b"\r\n\r\n")
+            .map(|i| i + 4)
+            .or_else(|| memchr::memmem::find(payload, b"\n\n").map(|i| i + 2));
+
+        let header_bytes = match hdr_end {
+            Some(end) => &payload[..end],
+            None => payload,
+        };
+        let text = String::from_utf8_lossy(header_bytes);
+
+        let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
         if lines.is_empty() {
             return Ok(fields);
         }
 
-        // Request line or status line
         let first_line = lines[0];
         if first_line.starts_with("HTTP/") {
-            // Response
             fields.push(ParsedField {
                 name: "http.response".into(),
                 value: first_line.to_string(),
@@ -589,7 +601,6 @@ impl Dissector for HttpDissector {
                 layer: ProtocolLayer::Application,
             });
         } else {
-            // Request
             let parts: Vec<&str> = first_line.splitn(3, ' ').collect();
             if parts.len() >= 2 {
                 fields.push(ParsedField {
@@ -609,109 +620,45 @@ impl Dissector for HttpDissector {
             }
         }
 
-        // Parse headers
         for line in &lines[1..] {
             if line.is_empty() {
                 break;
             }
-            if let Some((key, val)) = line.split_once(": ") {
+            if let Some((key, val)) = line.split_once(':') {
+                let val = val.trim();
                 let key_lower = key.to_lowercase();
-                match key_lower.as_str() {
-                    "host" => {
-                        fields.push(ParsedField {
-                            name: "http.host".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    "user-agent" => {
-                        fields.push(ParsedField {
-                            name: "http.user_agent".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    "content-type" => {
-                        fields.push(ParsedField {
-                            name: "http.content_type".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    "content-length" => {
-                        fields.push(ParsedField {
-                            name: "http.content_length".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    "authorization" => {
-                        fields.push(ParsedField {
-                            name: "http.authorization".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    "cache-control" => {
-                        fields.push(ParsedField {
-                            name: "http.cache_control".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    "cookie" => {
-                        fields.push(ParsedField {
-                            name: "http.cookie".into(),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                    other => {
-                        fields.push(ParsedField {
-                            name: format!("http.header.{}", other),
-                            value: val.to_string(),
-                            offset,
-                            length: 0,
-                            layer: ProtocolLayer::Application,
-                        });
-                    }
-                }
-            }
-        }
-
-        if let Some(body_idx) = text.find("\r\n\r\n") {
-            let body = &text[body_idx + 4..];
-            if !body.is_empty() {
+                let name = match key_lower.as_str() {
+                    "host" => "http.host".to_string(),
+                    "user-agent" => "http.user_agent".to_string(),
+                    "content-type" => "http.content_type".to_string(),
+                    "content-length" => "http.content_length".to_string(),
+                    "authorization" => "http.authorization".to_string(),
+                    "proxy-authorization" => "http.proxy_authorization".to_string(),
+                    "cache-control" => "http.cache_control".to_string(),
+                    "cookie" => "http.cookie".to_string(),
+                    "set-cookie" => "http.set_cookie".to_string(),
+                    "referer" => "http.referer".to_string(),
+                    other => format!("http.header.{}", other),
+                };
                 fields.push(ParsedField {
-                    name: "http.body".into(),
-                    value: body.to_string(),
-                    offset: offset + body_idx + 4,
-                    length: body.len(),
+                    name,
+                    value: val.to_string(),
+                    offset,
+                    length: 0,
                     layer: ProtocolLayer::Application,
                 });
             }
-        } else if let Some(body_idx) = text.find("\n\n") {
-            let body = &text[body_idx + 2..];
-            if !body.is_empty() {
+        }
+
+        if let Some(end) = hdr_end {
+            let body = &payload[end..];
+            let cap = body.len().min(MAX_BODY);
+            if cap > 0 {
                 fields.push(ParsedField {
                     name: "http.body".into(),
-                    value: body.to_string(),
-                    offset: offset + body_idx + 2,
-                    length: body.len(),
+                    value: String::from_utf8_lossy(&body[..cap]).to_string(),
+                    offset: offset + end,
+                    length: cap,
                     layer: ProtocolLayer::Application,
                 });
             }
@@ -735,7 +682,7 @@ impl Dissector for TlsDissector {
     fn name(&self) -> &str { "tls" }
 
     fn can_parse(&self, data: &[u8]) -> bool {
-        data.len() >= 5 && data[0] == 0x16 // TLS Handshake content type
+        data.len() >= 5 && data[0] == 0x16
     }
 
     fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
@@ -748,15 +695,6 @@ impl Dissector for TlsDissector {
         let major = d[1];
         let minor = d[2];
         let length = u16::from_be_bytes([d[3], d[4]]);
-
-        let version_str = match (major, minor) {
-            (3, 0) => "SSL 3.0",
-            (3, 1) => "TLS 1.0",
-            (3, 2) => "TLS 1.1",
-            (3, 3) => "TLS 1.2",
-            (3, 4) => "TLS 1.3",
-            _ => "Unknown",
-        };
 
         let content_name = match content_type {
             20 => "ChangeCipherSpec",
@@ -776,7 +714,7 @@ impl Dissector for TlsDissector {
             },
             ParsedField {
                 name: "tls.version".into(),
-                value: format!("{}.{} ({})", major, minor, version_str),
+                value: format!("{}.{}", major, minor),
                 offset: offset + 1,
                 length: 2,
                 layer: ProtocolLayer::Application,
@@ -790,9 +728,7 @@ impl Dissector for TlsDissector {
             },
         ];
 
-        // Try to extract SNI from ClientHello
         if content_type == 22 && d.len() > 43 && d[5] == 1 {
-            // This is a ClientHello
             if let Some(sni) = extract_tls_sni(d) {
                 fields.push(ParsedField {
                     name: "tls.sni".into(),
@@ -803,7 +739,6 @@ impl Dissector for TlsDissector {
                 });
             }
 
-            // TLS fingerprint (JA3-like)
             if let Some(fingerprint) = compute_tls_fingerprint(d) {
                 fields.push(ParsedField {
                     name: "tls.fingerprint".into(),
@@ -816,6 +751,528 @@ impl Dissector for TlsDissector {
         }
 
         Ok(fields)
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── FTP (control channel, port 21) ──────────────────────────────────────────
+
+pub struct FtpDissector;
+
+impl FtpDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for FtpDissector {
+    fn name(&self) -> &str { "ftp" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        data.starts_with(b"USER ")
+            || data.starts_with(b"PASS ")
+            || data.starts_with(b"ACCT ")
+            || data.starts_with(b"RETR ")
+            || data.starts_with(b"STOR ")
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let text = String::from_utf8_lossy(&data[offset..]);
+        let line = text.split('\n').next().unwrap_or("").trim_end_matches('\r');
+        let (cmd, arg) = match line.split_once(' ') {
+            Some(p) => p,
+            None => return Ok(vec![]),
+        };
+
+        let name = match cmd {
+            "USER" => "ftp.username",
+            "PASS" => "ftp.password",
+            "ACCT" => "ftp.account",
+            "RETR" => "ftp.retrieve",
+            "STOR" => "ftp.store",
+            _ => return Ok(vec![]),
+        };
+
+        Ok(vec![ParsedField {
+            name: name.into(),
+            value: arg.to_string(),
+            offset,
+            length: line.len(),
+            layer: ProtocolLayer::Application,
+        }])
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── POP3 (port 110) ─────────────────────────────────────────────────────────
+
+pub struct Pop3Dissector;
+
+impl Pop3Dissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for Pop3Dissector {
+    fn name(&self) -> &str { "pop3" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        data.starts_with(b"USER ") || data.starts_with(b"PASS ") || data.starts_with(b"APOP ")
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let text = String::from_utf8_lossy(&data[offset..]);
+        let line = text.split('\n').next().unwrap_or("").trim_end_matches('\r');
+        let (cmd, arg) = match line.split_once(' ') {
+            Some(p) => p,
+            None => return Ok(vec![]),
+        };
+
+        let name = match cmd {
+            "USER" => "pop3.username",
+            "PASS" => "pop3.password",
+            "APOP" => "pop3.apop",
+            _ => return Ok(vec![]),
+        };
+
+        Ok(vec![ParsedField {
+            name: name.into(),
+            value: arg.to_string(),
+            offset,
+            length: line.len(),
+            layer: ProtocolLayer::Application,
+        }])
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── IMAP (port 143) ─────────────────────────────────────────────────────────
+
+pub struct ImapDissector;
+
+impl ImapDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for ImapDissector {
+    fn name(&self) -> &str { "imap" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(&data[..data.len().min(64)]).to_uppercase();
+        text.contains(" LOGIN ") || text.contains(" AUTHENTICATE ")
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let text = String::from_utf8_lossy(&data[offset..]);
+        let line = text.split('\n').next().unwrap_or("").trim_end_matches('\r');
+        let mut parts = line.split_whitespace();
+
+        let _tag = parts.next();
+        let verb = match parts.next() {
+            Some(v) => v.to_uppercase(),
+            None => return Ok(vec![]),
+        };
+
+        if verb == "LOGIN" {
+            let user = parts.next().unwrap_or("");
+            let pass = parts.next().unwrap_or("");
+            let mut out = Vec::new();
+            if !user.is_empty() {
+                out.push(ParsedField {
+                    name: "imap.username".into(),
+                    value: user.trim_matches('"').to_string(),
+                    offset,
+                    length: user.len(),
+                    layer: ProtocolLayer::Application,
+                });
+            }
+            if !pass.is_empty() {
+                out.push(ParsedField {
+                    name: "imap.password".into(),
+                    value: pass.trim_matches('"').to_string(),
+                    offset,
+                    length: pass.len(),
+                    layer: ProtocolLayer::Application,
+                });
+            }
+            return Ok(out);
+        }
+
+        if verb == "AUTHENTICATE" {
+            return Ok(vec![ParsedField {
+                name: "imap.login_start".into(),
+                value: parts.next().unwrap_or("PLAIN").to_string(),
+                offset,
+                length: line.len(),
+                layer: ProtocolLayer::Application,
+            }]);
+        }
+
+        Ok(vec![])
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── SMTP (ports 25 / 465 / 587) ─────────────────────────────────────────────
+
+pub struct SmtpDissector;
+
+impl SmtpDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for SmtpDissector {
+    fn name(&self) -> &str { "smtp" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(&data[..data.len().min(64)]).to_uppercase();
+        text.starts_with("AUTH ")
+            || text.starts_with("EHLO")
+            || text.starts_with("HELO")
+            || text.starts_with("MAIL FROM")
+            || text.starts_with("RCPT TO")
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let text = String::from_utf8_lossy(&data[offset..]);
+        let line = text.split('\n').next().unwrap_or("").trim_end_matches('\r').to_string();
+
+        // Inline credentials: AUTH PLAIN <base64 of \0user\0pass>
+        if let Some(rest) = line.strip_prefix("AUTH PLAIN ") {
+            if let Some((u, p)) = decode_plain_auth(rest.trim()) {
+                return Ok(vec![
+                    ParsedField {
+                        name: "smtp.username".into(),
+                        value: u,
+                        offset,
+                        length: 0,
+                        layer: ProtocolLayer::Application,
+                    },
+                    ParsedField {
+                        name: "smtp.password".into(),
+                        value: p,
+                        offset,
+                        length: 0,
+                        layer: ProtocolLayer::Application,
+                    },
+                ]);
+            }
+        }
+
+        // Two-step: AUTH LOGIN, then a base64 line per field.
+        if line.starts_with("AUTH LOGIN") || line.starts_with("AUTH CRAM-MD5") {
+            return Ok(vec![ParsedField {
+                name: "smtp.login_start".into(),
+                value: line.clone(),
+                offset,
+                length: line.len(),
+                layer: ProtocolLayer::Application,
+            }]);
+        }
+
+        if line.starts_with("334 ") {
+            return Ok(vec![ParsedField {
+                name: "smtp.login_challenge".into(),
+                value: line[4..].to_string(),
+                offset,
+                length: line.len(),
+                layer: ProtocolLayer::Application,
+            }]);
+        }
+
+        // A bare base64 blob: the vault decides whether it is a user or a pass.
+        if line.len() >= 4 && line.len() <= 512 && is_base64ish(&line) {
+            if let Some(decoded) = b64_decode(&line) {
+                if !decoded.is_empty() && decoded.chars().all(|c| !c.is_control()) {
+                    return Ok(vec![ParsedField {
+                        name: "smtp.auth_b64".into(),
+                        value: decoded,
+                        offset,
+                        length: line.len(),
+                        layer: ProtocolLayer::Application,
+                    }]);
+                }
+            }
+        }
+
+        Ok(vec![])
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── Telnet (port 23) ────────────────────────────────────────────────────────
+
+pub struct TelnetDissector;
+
+impl TelnetDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for TelnetDissector {
+    fn name(&self) -> &str { "telnet" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        // Telnet is mostly plain ASCII with IAC (0xFF) negotiation sprinkled in.
+        data.iter().filter(|b| b.is_ascii_graphic() || **b == b' ').count() * 2 > data.len()
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let text: String = data[offset..]
+            .iter()
+            .map(|&b| if b.is_ascii_graphic() || b == b' ' || b == b'\r' || b == b'\n' { b as char } else { '.' })
+            .collect();
+        let trimmed = text.trim_matches('.').trim();
+        if trimmed.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(vec![ParsedField {
+            name: "telnet.data".into(),
+            value: trimmed.chars().take(256).collect(),
+            offset,
+            length: trimmed.len(),
+            layer: ProtocolLayer::Application,
+        }])
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── Redis (port 6379) ───────────────────────────────────────────────────────
+
+pub struct RedisDissector;
+
+impl RedisDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for RedisDissector {
+    fn name(&self) -> &str { "redis" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        data.starts_with(b"*") || data.starts_with(b"AUTH ")
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let text = String::from_utf8_lossy(&data[offset..]);
+
+        // Inline form: AUTH <password>
+        if let Some(pw) = text.strip_prefix("AUTH ") {
+            return Ok(vec![ParsedField {
+                name: "redis.password".into(),
+                value: pw.split_whitespace().next().unwrap_or("").to_string(),
+                offset,
+                length: 0,
+                layer: ProtocolLayer::Application,
+            }]);
+        }
+
+        // RESP array form: *3 $4 AUTH $8 username $8 password
+        let mut values: Vec<String> = Vec::new();
+        let mut lines = text.split("\r\n");
+        let mut saw_auth = false;
+        while let Some(line) = lines.next() {
+            if line.starts_with('$') {
+                if let Some(v) = lines.next() {
+                    if saw_auth {
+                        values.push(v.to_string());
+                    } else if v.eq_ignore_ascii_case("AUTH") {
+                        saw_auth = true;
+                    }
+                }
+            } else if line.eq_ignore_ascii_case("AUTH") {
+                saw_auth = true;
+            }
+        }
+
+        let mut out = Vec::new();
+        if values.len() == 1 {
+            out.push(ParsedField {
+                name: "redis.password".into(),
+                value: values.remove(0),
+                offset,
+                length: 0,
+                layer: ProtocolLayer::Application,
+            });
+        } else if values.len() >= 2 {
+            let pw = values.pop().unwrap_or_default();
+            let user = values.pop().unwrap_or_default();
+            out.push(ParsedField {
+                name: "redis.username".into(),
+                value: user,
+                offset,
+                length: 0,
+                layer: ProtocolLayer::Application,
+            });
+            out.push(ParsedField {
+                name: "redis.password".into(),
+                value: pw,
+                offset,
+                length: 0,
+                layer: ProtocolLayer::Application,
+            });
+        }
+
+        Ok(out)
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── SNMP v1 / v2c community string (UDP 161) ────────────────────────────────
+
+pub struct SnmpDissector;
+
+impl SnmpDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for SnmpDissector {
+    fn name(&self) -> &str { "snmp" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        data.len() > 10 && data[0] == 0x30
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let d = &data[offset..];
+        // SEQUENCE { version INTEGER, community OCTET STRING ... }
+        // Walk the TLV headers looking for tag 0x04 (OCTET STRING).
+        let mut pos = 2;
+        if pos < d.len() && (d[pos] & 0x1F) == 0x1F {
+            pos += 1; // long-form length byte
+        }
+        pos += 1;
+        if pos + 2 > d.len() {
+            return Ok(vec![]);
+        }
+        pos += 2; // version INTEGER (tag + len)
+        if pos + 1 >= d.len() || d[pos] != 0x04 {
+            return Ok(vec![]);
+        }
+        let len = d[pos + 1] as usize;
+        let start = pos + 2;
+        if len == 0 || start + len > d.len() {
+            return Ok(vec![]);
+        }
+        let community = String::from_utf8_lossy(&d[start..start + len]).to_string();
+
+        Ok(vec![ParsedField {
+            name: "snmp.community".into(),
+            value: community,
+            offset: offset + start,
+            length: len,
+            layer: ProtocolLayer::Application,
+        }])
+    }
+
+    fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
+}
+
+// ─── MQTT CONNECT (port 1883) ────────────────────────────────────────────────
+
+pub struct MqttDissector;
+
+impl MqttDissector {
+    pub fn new() -> Self { Self }
+}
+
+impl Dissector for MqttDissector {
+    fn name(&self) -> &str { "mqtt" }
+
+    fn can_parse(&self, data: &[u8]) -> bool {
+        // CONNECT is packet type 1, i.e. first byte 0x10.
+        data.len() > 12 && data[0] == 0x10
+    }
+
+    fn parse(&self, data: &[u8], offset: usize) -> Result<Vec<ParsedField>> {
+        let d = &data[offset..];
+        // fixed header: type/flags, then a varint remaining length
+        let mut pos = 1;
+        let mut shift = 0;
+        loop {
+            if pos >= d.len() || shift > 21 {
+                return Ok(vec![]);
+            }
+            let byte = d[pos];
+            pos += 1;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        // variable header: protocol name (len + str), level, connect flags, keepalive
+        if pos + 2 > d.len() {
+            return Ok(vec![]);
+        }
+        let name_len = u16::from_be_bytes([d[pos], d[pos + 1]]) as usize;
+        pos += 2 + name_len;
+        if pos + 4 > d.len() {
+            return Ok(vec![]);
+        }
+        let flags = d[pos + 1];
+        pos += 4;
+        let has_user = flags & 0x80 != 0;
+        let has_pass = flags & 0x40 != 0;
+        if !has_user && !has_pass {
+            return Ok(vec![]);
+        }
+        // payload: client id, then optional will topic/message, then user, then pass
+        if pos + 2 > d.len() {
+            return Ok(vec![]);
+        }
+        let cid_len = u16::from_be_bytes([d[pos], d[pos + 1]]) as usize;
+        pos += 2 + cid_len;
+        if flags & 0x04 != 0 {
+            // will: topic then message
+            for _ in 0..2 {
+                if pos + 2 > d.len() {
+                    return Ok(vec![]);
+                }
+                let l = u16::from_be_bytes([d[pos], d[pos + 1]]) as usize;
+                pos += 2 + l;
+            }
+        }
+
+        let mut out = Vec::new();
+        if has_user {
+            if pos + 2 > d.len() {
+                return Ok(out);
+            }
+            let l = u16::from_be_bytes([d[pos], d[pos + 1]]) as usize;
+            pos += 2;
+            if pos + l > d.len() {
+                return Ok(out);
+            }
+            out.push(ParsedField {
+                name: "mqtt.username".into(),
+                value: String::from_utf8_lossy(&d[pos..pos + l]).to_string(),
+                offset,
+                length: l,
+                layer: ProtocolLayer::Application,
+            });
+            pos += l;
+        }
+        if has_pass {
+            if pos + 2 > d.len() {
+                return Ok(out);
+            }
+            let l = u16::from_be_bytes([d[pos], d[pos + 1]]) as usize;
+            pos += 2;
+            if pos + l > d.len() {
+                return Ok(out);
+            }
+            out.push(ParsedField {
+                name: "mqtt.password".into(),
+                value: String::from_utf8_lossy(&d[pos..pos + l]).to_string(),
+                offset,
+                length: l,
+                layer: ProtocolLayer::Application,
+            });
+        }
+
+        Ok(out)
     }
 
     fn layer(&self) -> ProtocolLayer { ProtocolLayer::Application }
@@ -864,7 +1321,7 @@ fn ip_protocol_name(proto: u8) -> &'static str {
     }
 }
 
-fn format_tcp_flags(flags: u8) -> String {
+pub fn format_tcp_flags(flags: u8) -> String {
     let mut flag_names = Vec::new();
     if flags & 0x01 != 0 { flag_names.push("FIN"); }
     if flags & 0x02 != 0 { flag_names.push("SYN"); }
@@ -892,6 +1349,30 @@ fn icmp_type_name(t: u8) -> &'static str {
     }
 }
 
+fn is_base64ish(s: &str) -> bool {
+    s.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
+}
+
+fn b64_decode(s: &str) -> Option<String> {
+    use base64::Engine;
+    let padded = match s.len() % 4 {
+        2 => format!("{}==", s),
+        3 => format!("{}=", s),
+        _ => s.to_string(),
+    };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(padded).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn decode_plain_auth(b64: &str) -> Option<(String, String)> {
+    let decoded = b64_decode(b64)?;
+    let mut parts = decoded.split('\0');
+    let _authzid = parts.next()?;
+    let user = parts.next()?.to_string();
+    let pass = parts.next()?.to_string();
+    Some((user, pass))
+}
+
 /// Parse a DNS-encoded domain name from the buffer.
 fn parse_dns_name(data: &[u8], start: usize) -> Option<String> {
     let mut pos = start;
@@ -904,7 +1385,6 @@ fn parse_dns_name(data: &[u8], start: usize) -> Option<String> {
             break;
         }
 
-        // Pointer (compression)
         if len & 0xC0 == 0xC0 {
             if pos + 1 >= data.len() || jumps > 10 {
                 return None;
@@ -919,9 +1399,7 @@ fn parse_dns_name(data: &[u8], start: usize) -> Option<String> {
             return None;
         }
 
-        parts.push(
-            String::from_utf8_lossy(&data[pos + 1..pos + 1 + len]).to_string(),
-        );
+        parts.push(String::from_utf8_lossy(&data[pos + 1..pos + 1 + len]).to_string());
         pos += 1 + len;
     }
 
@@ -934,30 +1412,24 @@ fn parse_dns_name(data: &[u8], start: usize) -> Option<String> {
 
 /// Extract the Server Name Indication (SNI) from a TLS ClientHello.
 fn extract_tls_sni(data: &[u8]) -> Option<String> {
-    // Minimum: 5 (record) + 4 (handshake header) + 2 (version) + 32 (random)
-    //          + 1 (session id len) = 44
     if data.len() < 44 {
         return None;
     }
 
-    let mut pos = 5 + 4 + 2 + 32; // skip record header, handshake header, version, random
+    let mut pos = 5 + 4 + 2 + 32;
 
-    // Skip session ID
     if pos >= data.len() { return None; }
     let session_id_len = data[pos] as usize;
     pos += 1 + session_id_len;
 
-    // Skip cipher suites
     if pos + 2 > data.len() { return None; }
     let cipher_suites_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
     pos += 2 + cipher_suites_len;
 
-    // Skip compression methods
     if pos >= data.len() { return None; }
     let compression_len = data[pos] as usize;
     pos += 1 + compression_len;
 
-    // Extensions
     if pos + 2 > data.len() { return None; }
     let _extensions_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
     pos += 2;
@@ -968,17 +1440,11 @@ fn extract_tls_sni(data: &[u8]) -> Option<String> {
         pos += 4;
 
         if ext_type == 0x0000 {
-            // SNI extension
             if pos + 5 <= data.len() && pos + ext_len <= data.len() {
-                // Skip server_name_list_length (2) + type (1)
-                let name_len =
-                    u16::from_be_bytes([data[pos + 3], data[pos + 4]]) as usize;
+                let name_len = u16::from_be_bytes([data[pos + 3], data[pos + 4]]) as usize;
                 let name_start = pos + 5;
                 if name_start + name_len <= data.len() {
-                    return String::from_utf8(
-                        data[name_start..name_start + name_len].to_vec(),
-                    )
-                    .ok();
+                    return String::from_utf8(data[name_start..name_start + name_len].to_vec()).ok();
                 }
             }
             return None;
@@ -991,27 +1457,21 @@ fn extract_tls_sni(data: &[u8]) -> Option<String> {
 }
 
 /// Compute a JA3-like TLS fingerprint from a ClientHello.
-///
-/// The fingerprint consists of: TLS version, cipher suites, extensions,
-/// elliptic curves, and point formats — joined and hashed with MD5.
 fn compute_tls_fingerprint(data: &[u8]) -> Option<String> {
     if data.len() < 44 {
         return None;
     }
 
-    let mut pos = 5 + 4; // skip record header + handshake header
+    let mut pos = 5 + 4;
 
-    // TLS version from ClientHello body
     if pos + 2 > data.len() { return None; }
     let version = u16::from_be_bytes([data[pos], data[pos + 1]]);
-    pos += 2 + 32; // skip random
+    pos += 2 + 32;
 
-    // Session ID
     if pos >= data.len() { return None; }
     let sid_len = data[pos] as usize;
     pos += 1 + sid_len;
 
-    // Cipher suites
     if pos + 2 > data.len() { return None; }
     let cs_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
     pos += 2;
@@ -1019,18 +1479,20 @@ fn compute_tls_fingerprint(data: &[u8]) -> Option<String> {
     let mut ciphers = Vec::new();
     while pos + 2 <= cs_end && pos + 2 <= data.len() {
         let cs = u16::from_be_bytes([data[pos], data[pos + 1]]);
-        // Skip GREASE values
         if cs & 0x0F0F != 0x0A0A {
             ciphers.push(cs.to_string());
         }
         pos += 2;
     }
 
-    // Build the JA3 string with what we have
     let ja3_str = format!("{},{}", version, ciphers.join("-"));
 
-    // MD5 hash
     use md5::{Digest, Md5};
     let hash = Md5::digest(ja3_str.as_bytes());
     Some(format!("{:x}", hash))
+}
+
+/// Public wrapper so the decoder can read TCP flags for reassembly.
+pub fn format_tcp_flags_public(flags: u8) -> String {
+    format_tcp_flags(flags)
 }
